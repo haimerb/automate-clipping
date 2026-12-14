@@ -43,6 +43,9 @@ function makeAccount(platform: string, name: string): LinkedAccount {
     client_id: null,
     has_client_secret: false,
     redirect_uri: null,
+    workspace_id: null,
+    brand_id: null,
+    channel_id: null,
     created_at: new Date().toISOString(),
   };
 }

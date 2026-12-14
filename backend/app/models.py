@@ -147,6 +147,9 @@ class LinkedAccountOut(BaseModel):
     client_id: str | None = None
     has_client_secret: bool = False
     redirect_uri: str | None = None
+    workspace_id: str | None = None
+    brand_id: str | None = None
+    channel_id: str | None = None
     created_at: str
 
 
@@ -158,6 +161,71 @@ class LinkedAccountCreate(BaseModel):
     client_id: str | None = None
     client_secret: str | None = None
     redirect_uri: str | None = None
+    workspace_id: str | None = None
+    brand_id: str | None = None
+    channel_id: str | None = None
+
+
+class WorkspaceOut(BaseModel):
+    id: str
+    name: str
+    role: str = "owner"
+    created_at: str
+
+
+class WorkspaceCreate(BaseModel):
+    name: str
+
+
+class MemberOut(BaseModel):
+    user_id: str
+    role: str
+    created_at: str
+
+
+class MemberCreate(BaseModel):
+    user_id: str
+    role: str = "editor"
+
+
+class BrandOut(BaseModel):
+    id: str
+    workspace_id: str
+    name: str
+    slug: str
+    brand_kit: dict = {}
+    created_at: str
+
+
+class BrandCreate(BaseModel):
+    name: str
+    brand_kit: dict | None = None
+
+
+class ChannelOut(BaseModel):
+    id: str
+    workspace_id: str
+    brand_id: str | None = None
+    name: str
+    slug: str
+    profile: dict = {}
+    created_at: str
+
+
+class ChannelCreate(BaseModel):
+    name: str
+    brand_id: str | None = None
+    profile: dict | None = None
+
+
+class ContextOut(BaseModel):
+    """Contexto de trabajo: lo que la UI necesita para pintar el selector."""
+
+    workspace: WorkspaceOut
+    workspaces: list[WorkspaceOut] = []
+    brands: list[BrandOut] = []
+    channels: list[ChannelOut] = []
+    accounts: list[LinkedAccountOut] = []
 
 
 class JobSettings(BaseModel):

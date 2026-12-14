@@ -104,9 +104,11 @@ interface FormState extends AccountInput {
 export default function Accounts({
   notice,
   onNoticeHandled,
+  channelId,
 }: {
   notice?: { kind: "success" | "error"; message: string } | null;
   onNoticeHandled?: () => void;
+  channelId?: string | null;
 }) {
   const toast = useToast();
   const [accounts, setAccounts] = useState<LinkedAccount[]>([]);
@@ -123,7 +125,9 @@ export default function Accounts({
   async function refresh() {
     setLoading(true);
     try {
-      setAccounts(await getAccounts());
+      const all = await getAccounts();
+      // Con un canal seleccionado solo se ven las cuentas asignadas a ese canal.
+      setAccounts(channelId ? all.filter((a) => a.channel_id === channelId) : all);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudieron cargar las cuentas");
@@ -134,7 +138,7 @@ export default function Accounts({
 
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [channelId]);
 
   useEffect(() => {
     // El resultado del callback OAuth lo detecta App (viene en la query de la

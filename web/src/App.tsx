@@ -23,8 +23,20 @@ import Review from "./components/Review";
 import Accounts from "./components/Accounts";
 import Auth from "./components/Auth";
 import WizardNav from "./components/WizardNav";
-import { getClips, getJob, getMe, getToken, setToken } from "./api";
-import type { Clip, Job, User } from "./api";
+import WorkspacePicker from "./components/WorkspacePicker";
+import {
+  createChannel,
+  createWorkspace,
+  getClips,
+  getContext,
+  getJob,
+  getMe,
+  getToken,
+  listBrands,
+  listChannels,
+  setToken,
+} from "./api";
+import type { Clip, Job, User, WorkContext } from "./api";
 import { detectOAuthResult } from "./oauth";
 import type { OAuthNotice } from "./oauth";
 import {
@@ -377,6 +389,13 @@ export default function App() {
   const [jobError, setJobError] = useState<string | null>(null);
   const [oauthNotice, setOauthNotice] = useState<OAuthNotice | null>(null);
   const handledOAuth = useRef<string | null>(null);
+  const [context, setContext] = useState<WorkContext | null>(null);
+  const [workspaceId, setWorkspaceId] = useState<string | null>(
+    () => localStorage.getItem("edgetape_workspace"),
+  );
+  const [channelId, setChannelId] = useState<string | null>(
+    () => localStorage.getItem("edgetape_channel"),
+  );
 
   const step = ROUTE_STEPS[location.pathname] ?? "ingest";
 
@@ -425,7 +444,10 @@ export default function App() {
     if (!getToken()) return;
     const savedJobId = loadWizardState();
     getMe()
-      .then(setUser)
+      .then((next) => {
+        setUser(next);
+        void loadContext();
+      })
       .catch(() => setToken(null));
     if (!savedJobId) return;
     // Tras un F5 el job sigue en el servidor: se recupera en cualquier estado,
@@ -463,12 +485,57 @@ export default function App() {
 
   function handleAuth(next: User) {
     setUser(next);
+    void loadContext();
     goTo("ingest");
+  }
+
+  async function loadContext() {
+    try {
+      const ctx = await getContext();
+      setContext(ctx);
+      setWorkspaceId((current) => {
+        const valid =
+          current && ctx.workspaces.some((w) => w.id === current) ? current : ctx.workspace.id;
+        localStorage.setItem("edgetape_workspace", valid);
+        return valid;
+      });    } catch {
+      // el contexto es opcional: la app sigue funcionando sin selector
+    }
+  }
+
+  async function switchWorkspace(id: string) {
+    setWorkspaceId(id);
+    setChannelId(null);
+    localStorage.setItem("edgetape_workspace", id);
+    localStorage.removeItem("edgetape_channel");
+    try {
+      const [brands, channels] = await Promise.all([listBrands(id), listChannels(id)]);
+      setContext((ctx) =>
+        ctx ? { ...ctx, brands, channels, accounts: ctx.accounts } : ctx,
+      );
+    } catch {
+      // si falla, el selector queda con el workspace anterior
+    }
+  }
+
+  async function handleCreateWorkspace(name: string) {
+    const created = await createWorkspace(name);
+    await loadContext();
+    await switchWorkspace(created.id);
+  }
+
+  async function handleCreateChannel(name: string) {
+    const target = workspaceId ?? context?.workspace.id;
+    if (!target) return;
+    await createChannel(target, name);
+    const channels = await listChannels(target);
+    setContext((ctx) => (ctx ? { ...ctx, channels } : ctx));
   }
 
   function logout() {
     setToken(null);
     setUser(null);
+    setContext(null);
     setJob(null);
     setClips([]);
     setCompletedSteps([]);
@@ -651,6 +718,24 @@ export default function App() {
                 minWidth: 0,
               }}
             >
+              {context && (
+                <Box sx={{ display: { xs: "none", lg: "flex" } }}>
+                  <WorkspacePicker
+                    workspaces={context.workspaces}
+                    channels={context.channels.filter((c) => c.workspace_id === workspaceId)}
+                    workspaceId={workspaceId}
+                    channelId={channelId}
+                    onWorkspaceChange={(id) => void switchWorkspace(id)}
+                    onChannelChange={(id) => {
+                      setChannelId(id);
+                      if (id) localStorage.setItem("edgetape_channel", id);
+                      else localStorage.removeItem("edgetape_channel");
+                    }}
+                    onCreateWorkspace={(name) => handleCreateWorkspace(name)}
+                    onCreateChannel={(name) => handleCreateChannel(name)}
+                  />
+                </Box>
+              )}
               {job && (
                 <Typography
                   variant="caption"
@@ -744,6 +829,7 @@ export default function App() {
             <Accounts
               notice={oauthNotice}
               onNoticeHandled={() => setOauthNotice(null)}
+              channelId={channelId}
             />
           )}
           {step === "analytics" && (

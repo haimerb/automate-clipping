@@ -42,6 +42,11 @@ _MIGRATIONS = [
     ("linked_accounts", "client_id", "VARCHAR(255)"),
     ("linked_accounts", "client_secret", "VARCHAR(255)"),
     ("linked_accounts", "redirect_uri", "VARCHAR(512)"),
+    # Multi-tenant (Fase 0): la cuenta pasa a colgar de un workspace y,
+    # opcionalmente, de una marca y un canal.
+    ("linked_accounts", "workspace_id", "VARCHAR(36)"),
+    ("linked_accounts", "brand_id", "VARCHAR(36)"),
+    ("linked_accounts", "channel_id", "VARCHAR(36)"),
 ]
 
 
