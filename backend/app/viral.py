@@ -5,12 +5,18 @@ import logging
 import os
 import random
 import re
+from pathlib import Path
 from typing import Protocol
-
-import time
 
 import httpx
 
+from .providers.llm import (
+    GROQ_BASE_URL,
+    OllamaProvider,
+    OpenAICompatibleProvider,
+    ProviderRegistry,
+    build_registry,
+)
 from .scorer import _content_words
 from . import trends
 
@@ -82,9 +88,17 @@ class MetadataGenerator(Protocol):
 class OllamaMetadataGenerator:
     """Genera metadata viral usando Ollama local (sin API key)."""
 
-    def __init__(self, model: str | None = None, base_url: str | None = None) -> None:
+    def __init__(
+        self,
+        model: str | None = None,
+        base_url: str | None = None,
+        client: httpx.Client | None = None,
+    ) -> None:
         self.model = model or OLLAMA_MODEL
         self.base_url = (base_url or OLLAMA_URL).rstrip("/")
+        self._provider = OllamaProvider(
+            model=self.model, base_url=self.base_url, client=client
+        )
 
     @property
     def name(self) -> str:
@@ -98,20 +112,8 @@ class OllamaMetadataGenerator:
         return _parse_metadata(content)
 
     def _complete(self, prompt: str) -> str:
-        url = f"{self.base_url}/api/chat"
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": VIRAL_SYSTEM},
-                {"role": "user", "content": prompt},
-            ],
-            "stream": False,
-            "options": {"temperature": 0.7},
-        }
-        with httpx.Client(timeout=120.0) as client:
-            resp = client.post(url, json=payload)
-            resp.raise_for_status()
-            return resp.json()["message"]["content"]
+        resp = self._provider.complete(VIRAL_SYSTEM, prompt, temperature=0.7)
+        return resp.content
 
 
 class GroqMetadataGenerator:
@@ -124,8 +126,15 @@ class GroqMetadataGenerator:
         client: httpx.Client | None = None,
     ) -> None:
         self.model = model or GROQ_MODEL
-        self.api_key = api_key or GROQ_API_KEY
-        self._client = client
+        self.api_key = api_key if api_key is not None else GROQ_API_KEY
+        self._provider = OpenAICompatibleProvider(
+            name="groq",
+            model=self.model,
+            base_url=GROQ_BASE_URL,
+            api_key=self.api_key,
+            fallback_models=GROQ_FALLBACK_MODELS,
+            client=client,
+        )
 
     @property
     def name(self) -> str:
@@ -139,48 +148,8 @@ class GroqMetadataGenerator:
         return _parse_metadata(content)
 
     def _complete(self, prompt: str) -> str:
-        url = "https://api.groq.com/openai/v1/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.api_key}",
-        }
-        messages = [
-            {"role": "system", "content": VIRAL_SYSTEM},
-            {"role": "user", "content": prompt},
-        ]
-        client = self._client or httpx.Client(timeout=60.0)
-        last_error: Exception | None = None
-        try:
-            for model in (self.model, *GROQ_FALLBACK_MODELS):
-                if model != self.model:
-                    logger.warning("Groq %s no disponible; probando %s", self.model, model)
-                payload = {"model": model, "messages": messages, "temperature": 0.7}
-                for attempt in range(5):
-                    resp = client.post(url, json=payload, headers=headers)
-                    if resp.status_code == 429:
-                        wait = (3 * (2**attempt)) + random.random() * 2
-                        logger.warning("Groq 429 — retry %d in %.1fs", attempt + 1, wait)
-                        time.sleep(wait)
-                        continue
-                    if resp.status_code == 400:
-                        # modelo dado de baja o prompt rechazado: no insistir con él
-                        logger.warning("Groq 400 con %s: %s", model, resp.text[:200])
-                        last_error = httpx.HTTPStatusError(
-                            f"Groq 400 con {model}", request=resp.request, response=resp
-                        )
-                        break
-                    resp.raise_for_status()
-                    return resp.json()["choices"][0]["message"]["content"]
-                else:
-                    last_error = httpx.HTTPStatusError(
-                        f"Groq 429 persistente con {model}", request=resp.request, response=resp
-                    )
-            if last_error is not None:
-                raise last_error
-            raise RuntimeError("Groq sin candidatos")
-        finally:
-            if self._client is None:
-                client.close()
+        resp = self._provider.complete(VIRAL_SYSTEM, prompt, temperature=0.7)
+        return resp.content
 
 
 class LLMetadataGenerator:
@@ -196,7 +165,13 @@ class LLMetadataGenerator:
             base_url or os.environ.get("EDGETAPE_LLM_BASE_URL") or "https://api.openai.com/v1"
         ).rstrip("/")
         self.api_key = api_key if api_key is not None else os.environ.get("EDGETAPE_LLM_API_KEY")
-        self._client = client
+        self._provider = OpenAICompatibleProvider(
+            name="openai",
+            model=self.model,
+            base_url=self.base_url,
+            api_key=self.api_key,
+            client=client,
+        )
 
     @property
     def name(self) -> str:
@@ -210,34 +185,31 @@ class LLMetadataGenerator:
         return _parse_metadata(content)
 
     def _complete(self, prompt: str) -> str:
-        url = f"{self.base_url}/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": VIRAL_SYSTEM},
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.7,
-        }
-        client = self._client or httpx.Client(timeout=60.0)
-        try:
-            for attempt in range(5):
-                resp = client.post(url, json=payload, headers=headers)
-                if resp.status_code == 429:
-                    wait = (3 * (2 ** attempt)) + random.random() * 2
-                    logger.warning("LLM 429 — retry %d in %.1fs", attempt + 1, wait)
-                    time.sleep(wait)
-                    continue
-                resp.raise_for_status()
-                return resp.json()["choices"][0]["message"]["content"]
-            resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]["content"]
-        finally:
-            if self._client is None:
-                client.close()
+        resp = self._provider.complete(VIRAL_SYSTEM, prompt, temperature=0.7)
+        return resp.content
+
+
+class RegistryMetadataGenerator:
+    """Metadata viral vía el registry: NIM → Groq → Ollama → OpenAI.
+
+    Cada provider que falla se salta al siguiente; el consumo diario por
+    provider lo lleva `ProviderQuota` para no quemar las cuotas gratuitas.
+    """
+
+    def __init__(self, registry: ProviderRegistry) -> None:
+        self.registry = registry
+
+    @property
+    def name(self) -> str:
+        return "llm-registry"
+
+    def generate(
+        self, script: str, title_hint: str, duration: float, platform: str, source_url: str | None = None
+    ) -> dict:
+        prompt = _build_metadata_prompt(script, title_hint, duration, platform, source_url)
+        resp = self.registry.complete(VIRAL_SYSTEM, prompt, temperature=0.7)
+        logger.info("metadata generada por %s (%s)", resp.provider, resp.model)
+        return _parse_metadata(resp.content)
 
 
 MAX_TAGS = 6
@@ -278,32 +250,16 @@ class HeuristicMetadataGenerator:
         return {"title": title, "description": description, "tags": tags}
 
 
-def build_metadata_generator() -> MetadataGenerator:
-    # 1. Groq API (gratis, sin tarjeta) — tiene prioridad si hay key
-    if GROQ_API_KEY:
-        return GroqMetadataGenerator()
+def build_metadata_generator(storage_root: Path | str | None = None) -> MetadataGenerator:
+    """Generador de metadata con la cadena de providers configurada.
 
-    # 2. API remota (OpenAI, Groq legacy, etc.) — tiene prioridad si hay key
-    if (
-        os.environ.get("EDGETAPE_LLM_MODEL")
-        or os.environ.get("EDGETAPE_LLM_API_KEY")
-        or os.environ.get("EDGETAPE_LLM_BASE_URL")
-    ):
-        return LLMetadataGenerator()
-
-    # 3. Ollama local (sin API key) — se puede desactivar el probe con EDGETAPE_OLLAMA_PROBE=0
-    if os.environ.get("EDGETAPE_OLLAMA_PROBE", "1") != "0":
-        try:
-            with httpx.Client(timeout=3.0) as c:
-                resp = c.get(f"{OLLAMA_URL}/api/tags")
-                if resp.status_code == 200:
-                    models = [m["name"] for m in resp.json().get("models", [])]
-                    if any(OLLAMA_MODEL in m for m in models):
-                        return OllamaMetadataGenerator()
-        except Exception:
-            pass
-
-    # 4. Fallback heurístico
+    El registry intenta NIM → Groq → Ollama → OpenAI (orden configurable con
+    `EDGETAPE_LLM_PROVIDERS`). Si no hay ningún provider disponible, se cae al
+    heurístico, que no necesita red.
+    """
+    registry = build_registry(storage_root)
+    if registry.available():
+        return RegistryMetadataGenerator(registry)
     return HeuristicMetadataGenerator()
 
 

@@ -45,7 +45,8 @@ def _store(storage_root: str) -> JobStore:
 
 @celery_app.task(name="edgetape.process_job")
 def process_job(job_id: str, storage_root: str) -> None:
-    asyncio.run(run_job(job_id, _store(storage_root), build_transcriber(), build_clip_selector()))
+    store = _store(storage_root)
+    asyncio.run(run_job(job_id, store, build_transcriber(), build_clip_selector(store.root)))
 
 
 @celery_app.task(name="edgetape.auto_publish_clip")

@@ -22,6 +22,10 @@ os.environ["EDGETAPE_LLM_BASE_URL"] = ""
 os.environ["EDGETAPE_LLM_MODEL"] = ""
 # Desactivar Groq (metadata/heurístico y transcripción) — nunca pegar a la API real
 os.environ["EDGETAPE_GROQ_API_KEY"] = ""
+# Desactivar NVIDIA NIM — el .env local puede tener key; en tests no hay red
+os.environ["NVIDIA_API_KEY"] = ""
+os.environ["EDGETAPE_NIM_API_KEY"] = ""
+os.environ["EDGETAPE_LLM_PROVIDERS"] = "nvidia,groq,ollama,openai"
 # ── Aceleración de tests ─────────────────────────────────────────────
 # Exports sin recorte vertical (boxblur 1080x1920 es el cuello de botella ~360s)
 os.environ["EDGETAPE_EXPORT_MODE"] = "original"

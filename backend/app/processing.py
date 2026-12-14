@@ -156,8 +156,8 @@ async def run_job(job_id: str, store: JobStore, transcriber, selector=None) -> N
     job = store.get_job(job_id)
     if job is None:
         return
-    selector = selector or build_clip_selector()
-    metadata_gen = build_metadata_generator()
+    selector = selector or build_clip_selector(store.root)
+    metadata_gen = build_metadata_generator(store.root)
     job.status = "processing"
     store.save_job(job)
     try:
