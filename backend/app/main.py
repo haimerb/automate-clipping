@@ -24,6 +24,7 @@ from .auth import (
     verify_password,
 )
 from . import ai_generate as aigen
+from .api_v1 import router as api_v1_router
 from .db import get_db, init_db
 from . import publish as pubmod
 from . import meta_publish as metapub
@@ -60,10 +61,12 @@ from .models import (
     BrandingInfo,
 )
 from .processing import export_clip
+from .serializers import account_out
 from .storage import JobStore
 from .tasks import enqueue_auto_publish, enqueue_job
 from .transcriber import build_transcriber
 from .users import LinkedAccount, User
+from .workspaces import ensure_personal_workspace
 from .youtube import is_downloadable_url, is_youtube_url
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -134,18 +137,8 @@ def _build_dashboard(store: JobStore, owner_id: str) -> DashboardStats:
 
 
 def _account_out(account: LinkedAccount) -> LinkedAccountOut:
-    """Serializa una cuenta vinculada sin exponer el client_secret."""
-    return LinkedAccountOut(
-        id=account.id,
-        platform=account.platform,
-        name=account.name,
-        handle=account.handle,
-        token=account.token,
-        client_id=account.client_id,
-        has_client_secret=bool(account.client_secret),
-        redirect_uri=account.redirect_uri,
-        created_at=account.created_at,
-    )
+    """Alias legacy: el serializador compartido vive en `app.serializers`."""
+    return account_out(account)
 
 
 def create_app(storage_root: str | Path | None = None, transcriber=None, selector=None) -> FastAPI:
@@ -158,6 +151,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
     init_db()
 
     app = FastAPI(title="ClipForge", version="0.1.0")
+    app.include_router(api_v1_router)
 
     app.add_middleware(
         CORSMiddleware,
@@ -317,6 +311,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         db.add(user)
         db.commit()
         db.refresh(user)
+        ensure_personal_workspace(db, user)
         return TokenResponse(access_token=create_token(user), user=UserOut(**user.__dict__))
 
     @app.post("/api/auth/login", response_model=TokenResponse)
@@ -329,6 +324,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         user = db.scalar(select(User).where(User.email == email))
         if user is None or not verify_password(body.password, user.password_hash):
             raise HTTPException(status_code=401, detail="Email o contraseña incorrectos")
+        ensure_personal_workspace(db, user)
         return TokenResponse(access_token=create_token(user), user=UserOut(**user.__dict__))
 
     @app.get("/api/auth/me", response_model=UserOut)
@@ -369,6 +365,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         user: User = Depends(get_current_user),
         db: Session = Depends(get_db),
     ) -> LinkedAccountOut:
+        workspace = ensure_personal_workspace(db, user)
         account = LinkedAccount(
             id=uuid.uuid4().hex,
             user_id=user.id,
@@ -379,6 +376,9 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
             client_id=(body.client_id or "").strip() or None,
             client_secret=(body.client_secret or "").strip() or None,
             redirect_uri=(body.redirect_uri or "").strip() or None,
+            workspace_id=body.workspace_id or workspace.id,
+            brand_id=body.brand_id,
+            channel_id=body.channel_id,
         )
         db.add(account)
         db.commit()
@@ -407,6 +407,12 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         if body.client_secret:  # vacío = conservar el guardado
             account.client_secret = body.client_secret.strip()
         account.redirect_uri = (body.redirect_uri or "").strip() or None
+        if body.workspace_id:
+            account.workspace_id = body.workspace_id
+        if body.brand_id is not None:
+            account.brand_id = body.brand_id or None
+        if body.channel_id is not None:
+            account.channel_id = body.channel_id or None
         db.commit()
         db.refresh(account)
         return _account_out(account)

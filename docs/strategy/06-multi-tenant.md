@@ -24,7 +24,7 @@ CREATE TABLE workspaces (
   created_at TEXT NOT NULL, settings_json TEXT
 );
 
-CREATE TABLE members (
+CREATE TABLE workspace_members (          -- implementada como `workspace_members`
   workspace_id TEXT NOT NULL, user_id TEXT NOT NULL,
   role TEXT NOT NULL,              -- owner|admin|editor|analyst|viewer
   created_at TEXT NOT NULL,
@@ -53,6 +53,15 @@ ALTER TABLE linked_accounts ADD COLUMN channel_id TEXT;
 **Compatibilidad**: las columnas nuevas son nullable. Las cuentas existentes
 quedan asignadas al workspace personal del usuario (migración idempotente en
 `db._MIGRATIONS`, que ya es el mecanismo del proyecto).
+
+**Estado (Fase 0, PR #72)**: implementado en `backend/app/workspaces.py`
+(modelos + capabilities) y `backend/app/api_v1.py` (router `/api/v1` con
+`context`, `workspaces`, `brands`, `channels` y `accounts` scoped). El
+workspace personal se crea de forma perezosa (`ensure_personal_workspace`) al
+registrarse, al iniciar sesión o al pedir `/api/v1/context`, y ahí se asignan
+las cuentas que quedaron huérfanas. La tabla se llama `workspace_members` (no
+`members`) para no chocar con nombres genéricos.
+
 
 ## 3. Cambio de identidad: de "nombre" a "ID"
 

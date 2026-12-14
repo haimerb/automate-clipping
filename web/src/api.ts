@@ -144,6 +144,9 @@ export interface LinkedAccount {
   client_id: string | null;
   has_client_secret: boolean;
   redirect_uri: string | null;
+  workspace_id: string | null;
+  brand_id: string | null;
+  channel_id: string | null;
   created_at: string;
 }
 
@@ -155,6 +158,43 @@ export interface AccountInput {
   client_id?: string | null;
   client_secret?: string | null;
   redirect_uri?: string | null;
+  workspace_id?: string | null;
+  brand_id?: string | null;
+  channel_id?: string | null;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  role: string;
+  created_at: string;
+}
+
+export interface Brand {
+  id: string;
+  workspace_id: string;
+  name: string;
+  slug: string;
+  brand_kit: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface Channel {
+  id: string;
+  workspace_id: string;
+  brand_id: string | null;
+  name: string;
+  slug: string;
+  profile: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface WorkContext {
+  workspace: Workspace;
+  workspaces: Workspace[];
+  brands: Brand[];
+  channels: Channel[];
+  accounts: LinkedAccount[];
 }
 
 export interface BrandingInfo {
@@ -279,6 +319,60 @@ export function updateAccount(id: string, input: AccountInput): Promise<LinkedAc
 
 export function deleteAccount(id: string): Promise<void> {
   return request<void>(`/api/accounts/${id}`, { method: "DELETE" });
+}
+
+// ── API v1: workspace, marcas, canales ────────────
+
+export function getContext(): Promise<WorkContext> {
+  return request<WorkContext>("/api/v1/context");
+}
+
+export function listWorkspaces(): Promise<Workspace[]> {
+  return request<Workspace[]>("/api/v1/workspaces");
+}
+
+export function createWorkspace(name: string): Promise<Workspace> {
+  return request<Workspace>("/api/v1/workspaces", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+}
+
+export function listBrands(workspaceId: string): Promise<Brand[]> {
+  return request<Brand[]>(`/api/v1/workspaces/${workspaceId}/brands`);
+}
+
+export function createBrand(workspaceId: string, name: string): Promise<Brand> {
+  return request<Brand>(`/api/v1/workspaces/${workspaceId}/brands`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+}
+
+export function listChannels(workspaceId: string): Promise<Channel[]> {
+  return request<Channel[]>(`/api/v1/workspaces/${workspaceId}/channels`);
+}
+
+export function createChannel(
+  workspaceId: string,
+  name: string,
+  brandId?: string | null,
+): Promise<Channel> {
+  return request<Channel>(`/api/v1/workspaces/${workspaceId}/channels`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, brand_id: brandId ?? null }),
+  });
+}
+
+export function updateAccountV1(id: string, input: AccountInput): Promise<LinkedAccount> {
+  return request<LinkedAccount>(`/api/v1/accounts/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
 }
 
 // ── marca del canal (banner + avatar) ───────────────

@@ -34,4 +34,11 @@ class LinkedAccount(Base):
     client_id: Mapped[str | None] = mapped_column(String(255))
     client_secret: Mapped[str | None] = mapped_column(String(255))
     redirect_uri: Mapped[str | None] = mapped_column(String(512))
+    # Multi-tenant: la cuenta pertenece a un workspace y, opcionalmente, a una
+    # marca y a un canal. `workspace_id` es nullable en el esquema (columnas
+    # agregadas por migración) pero toda cuenta creada por la API queda
+    # asignada al workspace personal del usuario.
+    workspace_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    brand_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    channel_id: Mapped[str | None] = mapped_column(String(36), index=True)
     created_at: Mapped[str] = mapped_column(String(64), default=_now)
