@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useColorScheme } from "@mui/material/styles";
 import {
@@ -25,6 +25,8 @@ import Auth from "./components/Auth";
 import WizardNav from "./components/WizardNav";
 import { getClips, getJob, getMe, getToken, setToken } from "./api";
 import type { Clip, Job, User } from "./api";
+import { detectOAuthResult } from "./oauth";
+import type { OAuthNotice } from "./oauth";
 import {
   CARD,
   EDGE,
@@ -373,6 +375,8 @@ export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [resumeJob, setResumeJob] = useState<Job | null>(null);
   const [jobError, setJobError] = useState<string | null>(null);
+  const [oauthNotice, setOauthNotice] = useState<OAuthNotice | null>(null);
+  const handledOAuth = useRef<string | null>(null);
 
   const step = ROUTE_STEPS[location.pathname] ?? "ingest";
 
@@ -400,6 +404,22 @@ export default function App() {
     } catch {}
     return null;
   }
+
+  useEffect(() => {
+    // El callback OAuth vuelve a la app con el resultado en la query. Antes
+    // Accounts leía la query desde su propio efecto, pero la app abre en
+    // Ingresar: el mensaje nunca se veía. Ahora se detecta acá y se lleva a
+    // Cuentas.
+    const found = detectOAuthResult(location.search, window.location.search);
+    if (!found || handledOAuth.current === found.key) return;
+    handledOAuth.current = found.key;
+    setOauthNotice(found.notice);
+    navigate(STEP_ROUTES.accounts);
+    window.setTimeout(() => {
+      const { pathname, hash } = window.location;
+      window.history.replaceState({}, "", `${pathname}${hash.split("?")[0]}`);
+    }, 0);
+  }, [location.search]);
 
   useEffect(() => {
     if (!getToken()) return;
@@ -720,7 +740,12 @@ export default function App() {
               onJobChange={setJob}
             />
           )}
-          {step === "accounts" && <Accounts />}
+          {step === "accounts" && (
+            <Accounts
+              notice={oauthNotice}
+              onNoticeHandled={() => setOauthNotice(null)}
+            />
+          )}
           {step === "analytics" && (
             <Dashboard onNewJob={() => { setCompletedSteps([]); goTo("ingest"); }} onOpenJob={(j) => void openJob(j.id)} />
           )}

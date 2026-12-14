@@ -1,0 +1,35 @@
+appId: com.edgetape.desktop
+productName: Edgetape
+copyright: Edgetape
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - main.js
+  - preload.js
+  - package.json
+
+# El motor y la UI compilada viajan como recursos: el backend sirve web/dist
+# desde el mismo origen, así que la app no necesita servidor aparte.
+extraResources:
+  - from: ../backend
+    to: backend
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+  - from: ../web/dist
+    to: web/dist
+
+win:
+  target:
+    - nsis
+  artifactName: ${productName}-${version}-setup.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true

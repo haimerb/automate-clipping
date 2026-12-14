@@ -101,7 +101,13 @@ interface FormState extends AccountInput {
   redirect_uri: string;
 }
 
-export default function Accounts() {
+export default function Accounts({
+  notice,
+  onNoticeHandled,
+}: {
+  notice?: { kind: "success" | "error"; message: string } | null;
+  onNoticeHandled?: () => void;
+}) {
   const toast = useToast();
   const [accounts, setAccounts] = useState<LinkedAccount[]>([]);
   const [loading, setLoading] = useState(true);
@@ -131,33 +137,19 @@ export default function Accounts() {
   }, []);
 
   useEffect(() => {
-    const search = window.location.search;
-    const clean = () => window.history.replaceState({}, "", window.location.pathname);
-    const done: Record<string, string> = {
-      "youtube=connected": "YouTube conectado. Ya puedes publicar clips desde Edgetape.",
-      "tiktok=connected": "TikTok conectado. Edgetape ya puede subir tus clips.",
-      "meta=connected": "Cuenta de Meta conectada (página e Instagram business detectados).",
-    };
-    const failed: Record<string, string> = {
-      "youtube=error": "No se pudo conectar YouTube. Revisa las credenciales y el token en la terminal del servidor.",
-      "tiktok=error": "No se pudo conectar TikTok. Revisa que el Client Key/Secret sean de la app correcta y que el redirect URI esté autorizado.",
-      "meta=error": "No se pudo conectar Meta. Revisa el Client ID/Secret y los permisos de la app.",
-      "meta=empty": "El login de Meta no devolvió ninguna página administrada.",
-      "meta=no_instagram": "Ninguna de tus páginas tiene una cuenta de Instagram business vinculada.",
-    };
-    const key = Object.keys(done).find((k) => search.includes(k));
-    if (key) {
+    // El resultado del callback OAuth lo detecta App (viene en la query de la
+    // URL) y lo pasa por props: así el mensaje se ve aunque la app haya
+    // abierto en otra pantalla.
+    if (!notice) return;
+    if (notice.kind === "success") {
+      setSuccessMsg(notice.message);
+      setError(null);
       void refresh();
-      clean();
-      setSuccessMsg(done[key]);
-      return;
+    } else {
+      setError(notice.message);
     }
-    const bad = Object.keys(failed).find((k) => search.includes(k));
-    if (bad) {
-      clean();
-      setError(failed[bad]);
-    }
-  }, []);
+    onNoticeHandled?.();
+  }, [notice]);
 
   async function connect(account: LinkedAccount) {
     const kind = OAUTH_PLATFORMS[account.platform];

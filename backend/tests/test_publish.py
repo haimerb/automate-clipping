@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app import publish as pubmod
 from app import tasks as _tasks
 from app import youtube_publish as ytpub
+from app.auth import oauth_state
 from app.main import create_app
 from app.processing import run_job
 from app.storage import JobStore
@@ -627,8 +628,12 @@ def test_youtube_callback_stores_refresh_token(tmp_path, auth_headers, sample_vi
         lambda code, creds=None: creds.client_id if creds is not None else "refresh-token-abc",
     )
 
-    resp = client.get(f"/api/youtube/callback?code=xyz&state={acc_id}", follow_redirects=False)
+    # El callback exige un `state` firmado (liga la cuenta con el usuario).
+    user_id = client.get("/api/auth/me", headers=auth_headers).json()["id"]
+    state = oauth_state(acc_id, user_id)
+    resp = client.get(f"/api/youtube/callback?code=xyz&state={state}", follow_redirects=False)
     assert resp.status_code == 302
+    assert resp.headers["location"] == "/#/cuentas?youtube=connected"
 
     accounts = client.get("/api/accounts", headers=auth_headers).json()
     assert any(a["id"] == acc_id and a["token"] == "client-id-acc" for a in accounts)

@@ -65,6 +65,41 @@ def verify_media_token(token: str, *parts: str) -> bool:
     return hmac.compare_digest(token, media_token(*parts))
 
 
+_OAUTH_STATE_TTL = 1800  # 30 minutos
+
+
+def _state_sig(payload: str) -> str:
+    return hmac.new(_secret().encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:40]
+
+
+def oauth_state(account_id: str, user_id: str) -> str:
+    """State firmado para el callback OAuth.
+
+    Liga la cuenta conectada con el usuario que inició el flujo y expira: sin
+    la firma no se puede forjar un `state` que vincule el código de una
+    plataforma a la cuenta de otra persona.
+    """
+    issued = str(int(datetime.now(timezone.utc).timestamp()))
+    payload = f"{account_id}|{user_id}|{issued}"
+    return f"{account_id}.{user_id}.{issued}.{_state_sig(payload)}"
+
+
+def verify_oauth_state(state: str) -> tuple[str, str] | None:
+    """Valida un `state` de OAuth y devuelve (account_id, user_id) o None."""
+    parts = state.split(".")
+    if len(parts) != 4:
+        return None
+    account_id, user_id, issued, sig = parts
+    if not account_id or not user_id or not sig or not issued.isdigit():
+        return None
+    if abs(int(datetime.now(timezone.utc).timestamp()) - int(issued)) > _OAUTH_STATE_TTL:
+        return None
+    expected = _state_sig(f"{account_id}|{user_id}|{issued}")
+    if not hmac.compare_digest(sig, expected):
+        return None
+    return account_id, user_id
+
+
 def create_token(user: User) -> str:
     payload = {
         "sub": user.id,

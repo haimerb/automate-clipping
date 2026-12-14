@@ -5,6 +5,8 @@ backend/.venv/
 .venv/
 web/node_modules/
 web/dist/
+desktop/node_modules/
+desktop/release/
 *.mp4
 *.mov
 *.wav

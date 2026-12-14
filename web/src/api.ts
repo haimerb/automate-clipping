@@ -176,6 +176,25 @@ export interface BrandingInput {
 
 const TOKEN_KEY = "edgetape_token";
 
+type ImportMetaEnvLike = { env?: Record<string, string | undefined> };
+
+function resolveApiBase(): string {
+  // La app de escritorio sirve el frontend desde el propio backend (same-origin),
+  // así que la base queda vacía. Se puede apuntar a otro motor con
+  // `window.__EDGE_API_BASE__` (inyectado por el shell) o `VITE_API_BASE`.
+  const injected = (globalThis as { __EDGE_API_BASE__?: string }).__EDGE_API_BASE__;
+  const env = (import.meta as unknown as ImportMetaEnvLike).env;
+  const raw = injected ?? env?.VITE_API_BASE ?? "";
+  return raw.replace(/\/+$/, "");
+}
+
+export const API_BASE = resolveApiBase();
+
+export function apiUrl(path: string): string {
+  if (!path.startsWith("/")) return path;
+  return `${API_BASE}${path}`;
+}
+
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
@@ -189,7 +208,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   const token = getToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  const resp = await fetch(path, { ...init, headers });
+  const resp = await fetch(apiUrl(path), { ...init, headers });
   if (!resp.ok) {
     let detail = resp.statusText;
     try {
@@ -298,7 +317,7 @@ export function uploadFileWithProgress(
 ): Promise<Job> {
   return new Promise<Job>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/jobs");
+    xhr.open("POST", apiUrl("/api/jobs"));
     const token = getToken();
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
 
@@ -525,7 +544,8 @@ export function deleteJobMedia(jobId: string): Promise<{ job_id: string; freed_b
 
 export function withToken(url: string): string {
   const token = getToken();
-  return token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : url;
+  const full = apiUrl(url);
+  return token ? `${full}${full.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : full;
 }
 
 export function downloadUrl(jobId: string, clipId: string): string {
