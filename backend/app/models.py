@@ -20,6 +20,7 @@ class Job(BaseModel):
     post_count: int = 0
     auto_publish: bool = False
     auto_publish_platform: str = "youtube_shorts"
+    # ID de la cuenta (`linked_accounts.id`); por compatibilidad, el nombre.
     auto_publish_account: str | None = None
     # Plataforma para la que se creó/clippeó el job. Es la que manda en el
     # export (orientación y duración máxima): `youtube` sale horizontal y sin
@@ -75,7 +76,11 @@ class PlatformPost(BaseModel):
     comments: int = 0
     earnings: float = 0.0
     currency: str = "USD"
+    # `account` es el ID de `linked_accounts` (ADR-005): el nombre se renombra,
+    # el ID no. `account_name` queda para mostrar y para leer posts anteriores
+    # al cambio.
     account: str | None = None
+    account_name: str | None = None
     method: str = "manual"
     error: str | None = None
     updated_at: str
@@ -231,16 +236,20 @@ class ContextOut(BaseModel):
 class JobSettings(BaseModel):
     auto_publish: bool = False
     auto_publish_platform: str = "youtube_shorts"
+    # ID de la cuenta (`linked_accounts.id`); por compatibilidad, el nombre.
     auto_publish_account: str | None = None
 
 
 class PublishAllRequest(BaseModel):
     platform: str = "youtube_shorts"
+    # ID de la cuenta (`linked_accounts.id`). Por compatibilidad también acepta
+    # el nombre (dual-read): los destinos guardados antes del ADR-005.
     account: str | None = None
 
 
 class PublishClipRequest(BaseModel):
     platform: str = "youtube_shorts"
+    # ID de la cuenta (`linked_accounts.id`) o, por compatibilidad, el nombre.
     account: str | None = None
 
 
@@ -254,6 +263,7 @@ class PostCreate(BaseModel):
     earnings: float = 0.0
     currency: str = "USD"
     account: str | None = None
+    account_name: str | None = None
     method: str = "manual"
 
 

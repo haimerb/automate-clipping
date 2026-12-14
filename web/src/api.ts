@@ -54,22 +54,28 @@ export interface Thumbnail {
 
 export interface Destination {
   platform: string;
+  /** ID de `linked_accounts` (ADR-005). Por compatibilidad puede venir el
+   *  nombre de cuentas guardadas antes del cambio. */
   account: string;
+  account_name?: string | null;
 }
 
 export interface PlatformPost {
   id: string;
   clip_id: string;
   platform: string;
-  status: "no_publicado" | "listo" | "publicado";
+  status: string;
   url: string | null;
   views: number;
   likes: number;
   comments: number;
   earnings: number;
   currency: string;
+  /** ID de `linked_accounts` (ADR-005). */
   account: string | null;
-  method: "manual" | "youtube_api";
+  /** Nombre legible de la cuenta (los posts anteriores guardaban el nombre). */
+  account_name: string | null;
+  method: string;
   updated_at: string;
 }
 

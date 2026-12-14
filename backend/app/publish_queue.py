@@ -29,7 +29,9 @@ class UploadTask:
     job_id: str
     clip_id: str
     platform: str
-    account_name: str
+    # ID de `linked_accounts`. Antes era el nombre: renombrar una cuenta
+    # reiniciaba sus cuotas y podía duplicar publicaciones (ADR-005).
+    account_id: str
     priority: int = 0
     retries: int = 0
     created_at: float = field(default_factory=time.time)
@@ -40,12 +42,17 @@ class UploadTask:
 
     @classmethod
     def from_dict(cls, data: dict) -> "UploadTask":
+        data = dict(data)
+        # Colas en disco de versiones anteriores guardaban `account_name`.
+        if "account_id" not in data and "account_name" in data:
+            data["account_id"] = data["account_name"]
+        data.pop("account_name", None)
         return cls(**data)
 
 
 @dataclass
 class AccountQuota:
-    account_name: str
+    account_id: str
     platform: str
     uploads_today: int = 0
     last_upload: float = 0
@@ -63,7 +70,10 @@ class AccountQuota:
 
     @classmethod
     def from_dict(cls, data: dict) -> "AccountQuota":
-        data = data.copy()
+        data = dict(data)
+        if "account_id" not in data and "account_name" in data:
+            data["account_id"] = data["account_name"]
+        data.pop("account_name", None)
         data["status"] = AccountStatus(data["status"])
         return cls(**data)
 
@@ -177,8 +187,8 @@ class PublishQueueManager:
             self._save_state()
             return result
 
-    def _get_quota_key(self, platform: str, account: str) -> str:
-        return f"{platform}:{account}"
+    def _get_quota_key(self, platform: str, account_id: str) -> str:
+        return f"{platform}:{account_id}"
 
     def _next_midnight_utc(self) -> float:
         now = time.time()
@@ -199,14 +209,14 @@ class PublishQueueManager:
                 quota.consecutive_403 = 0
                 quota.quota_reset_at = self._next_midnight_utc()
 
-    def can_upload(self, platform: str, account: str) -> tuple[bool, str]:
+    def can_upload(self, platform: str, account_id: str) -> tuple[bool, str]:
         def _compute() -> tuple[bool, str]:
-            return self._can_upload_unlocked(platform, account)
+            return self._can_upload_unlocked(platform, account_id)
         return self._transaction(_compute)
 
-    def _can_upload_unlocked(self, platform: str, account: str) -> tuple[bool, str]:
+    def _can_upload_unlocked(self, platform: str, account_id: str) -> tuple[bool, str]:
         self._reset_daily_quotas()
-        key = self._get_quota_key(platform, account)
+        key = self._get_quota_key(platform, account_id)
         quota = self._quotas.get(key)
         now = time.time()
 
@@ -259,9 +269,9 @@ class PublishQueueManager:
 
         candidates = []
         for acc in platform_accounts:
-            can, _ = self.can_upload(platform, acc.name)
+            can, _ = self.can_upload(platform, acc.id)
             if can:
-                quota = self._quotas.get(self._get_quota_key(platform, acc.name))
+                quota = self._quotas.get(self._get_quota_key(platform, acc.id))
                 uploads = quota.uploads_today if quota else 0
                 candidates.append((uploads, acc))
 
@@ -283,19 +293,19 @@ class PublishQueueManager:
         return mapping.get(platform, "otros")
 
     def record_upload(
-        self, platform: str, account: str, success: bool, error_code: int = 0,
+        self, platform: str, account_id: str, success: bool, error_code: int = 0,
         reason: str = "",
     ) -> None:
         def _apply() -> None:
-            self._record_upload_state(platform, account, success, error_code, reason)
+            self._record_upload_state(platform, account_id, success, error_code, reason)
         self._transaction(_apply)
 
     def _record_upload_state(
-        self, platform: str, account: str, success: bool, error_code: int = 0,
+        self, platform: str, account_id: str, success: bool, error_code: int = 0,
         reason: str = "",
     ) -> None:
-        key = self._get_quota_key(platform, account)
-        quota = self._quotas.get(key) or AccountQuota(account_name=account, platform=platform)
+        key = self._get_quota_key(platform, account_id)
+        quota = self._quotas.get(key) or AccountQuota(account_id=account_id, platform=platform)
         now = time.time()
 
         if success:
@@ -315,7 +325,7 @@ class PublishQueueManager:
             quota.last_error = "límite diario del canal (uploadLimitExceeded)"
             logger.warning(
                 "cuenta %s alcanzó el límite diario del canal; pausada hasta %s",
-                account, quota.quota_reset_at,
+                account_id, quota.quota_reset_at,
             )
         elif error_code == 429:
             quota.consecutive_429 += 1
@@ -383,14 +393,14 @@ class PublishQueueManager:
                     await asyncio.sleep(min(task.next_retry_at - now, 60))
                     continue
 
-                can, reason = self.can_upload(task.platform, task.account_name)
+                can, reason = self.can_upload(task.platform, task.account_id)
                 if not can:
                     accounts = get_accounts_fn()
                     best = self.get_best_account(task.platform, accounts)
-                    if best and best.name != task.account_name:
-                        def _swap(name: str = best.name) -> None:
+                    if best and best.id != task.account_id:
+                        def _swap(account_id: str = best.id) -> None:
                             if self._queue:
-                                self._queue[0].account_name = name
+                                self._queue[0].account_id = account_id
                         self._transaction(_swap)
                         continue
                     # En vez de un retry genérico de +300s, despertar justo cuando
@@ -400,7 +410,7 @@ class PublishQueueManager:
                         if not self._queue:
                             return
                         t = self._queue[0]
-                        q = self._quotas.get(self._get_quota_key(t.platform, t.account_name))
+                        q = self._quotas.get(self._get_quota_key(t.platform, t.account_id))
                         t.next_retry_at = self._retry_at_for(q, reason_, now_)
                     self._transaction(_schedule)
                     retry = task.next_retry_at
@@ -417,20 +427,20 @@ class PublishQueueManager:
                     job = store.get_job(task.job_id)
                     clip = next((c for c in store.get_clips(task.job_id) if c.id == task.clip_id), None)
                     if job and clip:
-                        result = await publish_fn(store, job, clip, task.platform, task.account_name)
+                        result = await publish_fn(store, job, clip, task.platform, task.account_id)
                         success = result is not None and result.status == "publicado"
                         error_code = 0
                         reason = ""
                         if not success and hasattr(result, "error"):
                             error_code = getattr(result.error, "status_code", 0) if hasattr(result.error, "status_code") else 0
                             reason = getattr(result.error, "reason", "")
-                        self.record_upload(task.platform, task.account_name, success, error_code, reason)
+                        self.record_upload(task.platform, task.account_id, success, error_code, reason)
                 except Exception as e:
                     error_code = getattr(e, "response", {}).get("status_code", 0) if hasattr(e, "response") else 0
                     if hasattr(e, "status_code"):
                         error_code = e.status_code
                     reason = getattr(e, "reason", "")
-                    self.record_upload(task.platform, task.account_name, False, error_code, reason)
+                    self.record_upload(task.platform, task.account_id, False, error_code, reason)
                     task.retries += 1
                     if task.retries <= self.MAX_RETRIES_429:
                         task.next_retry_at = time.time() + (60 * task.retries)

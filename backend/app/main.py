@@ -1306,7 +1306,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
                     {
                         "clip_id": t.clip_id,
                         "platform": t.platform,
-                        "account": t.account_name,
+                        "account": t.account_id,
                         "retries": t.retries,
                         "status": "queued" if t.next_retry_at <= time.time() else "waiting",
                         "next_retry": t.next_retry_at if t.next_retry_at > time.time() else None,
