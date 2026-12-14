@@ -147,7 +147,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
 
     store = _resolve_storage(storage_root)
     tsc = transcriber or build_transcriber()
-    sel = selector or build_clip_selector()
+    sel = selector or build_clip_selector(store.root)
     init_db()
 
     app = FastAPI(title="ClipForge", version="0.1.0")
@@ -860,7 +860,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         if needs_update and clips and job.status == "done":
             from .processing import _extract_thumbnails, _infer_platform
             from .viral import build_metadata_generator, generate_clip_metadata
-            gen = build_metadata_generator()
+            gen = build_metadata_generator(store.root)
             platform = _infer_platform(job.duration or 0.0, job.source_url)
             found = [
                 {"id": c.id, "script": c.script, "title": "", "line": c.line,
@@ -988,7 +988,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         if not clips:
             raise HTTPException(status_code=404, detail="El job no tiene clips")
 
-        metadata_gen = build_metadata_generator()
+        metadata_gen = build_metadata_generator(store.root)
         platform = _infer_platform(job.duration or 0.0, job.source_url)
         found = [
             {

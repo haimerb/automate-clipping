@@ -4,10 +4,12 @@ import json
 import logging
 import os
 import re
+from pathlib import Path
 from typing import Protocol
 
 import httpx
 
+from .providers.llm import OpenAICompatibleProvider, ProviderRegistry, build_registry
 from .scorer import TOP_N, _TOKEN_RE, _limits_for, detect_clips
 
 logger = logging.getLogger(__name__)
@@ -51,7 +53,13 @@ class LLMClipSelector:
         self.base_url = (base_url or os.environ.get("EDGETAPE_LLM_BASE_URL")
                          or "https://api.openai.com/v1").rstrip("/")
         self.api_key = api_key if api_key is not None else os.environ.get("EDGETAPE_LLM_API_KEY")
-        self._client = client
+        self._provider = OpenAICompatibleProvider(
+            name="openai",
+            model=self.model,
+            base_url=self.base_url,
+            api_key=self.api_key,
+            client=client,
+        )
 
     @property
     def name(self) -> str:
@@ -70,35 +78,36 @@ class LLMClipSelector:
         return _to_clips(selections, windows, top_n, platform)
 
     def _complete(self, prompt: str) -> str:
-        url = f"{self.base_url}/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.2,
-        }
-        import random, time as _time
-        client = self._client or httpx.Client(timeout=60.0)
-        try:
-            for attempt in range(5):
-                resp = client.post(url, json=payload, headers=headers)
-                if resp.status_code == 429:
-                    wait = (3 * (2 ** attempt)) + random.random() * 2
-                    logger.warning("LLM selector 429 — retry %d in %.1fs", attempt + 1, wait)
-                    _time.sleep(wait)
-                    continue
-                resp.raise_for_status()
-                return resp.json()["choices"][0]["message"]["content"]
-            resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]["content"]
-        finally:
-            if self._client is None:
-                client.close()
+        resp = self._provider.complete(SYSTEM_PROMPT, prompt, temperature=0.2)
+        return resp.content
+
+
+class RegistryClipSelector:
+    """Selector de clips vía el registry de providers (NIM → Groq → Ollama...).
+
+    Si el provider activo falla, se prueba el siguiente; si ninguno responde,
+    `select_clips_safely` cae al heurístico.
+    """
+
+    def __init__(self, registry: ProviderRegistry) -> None:
+        self.registry = registry
+
+    @property
+    def name(self) -> str:
+        return "llm-registry"
+
+    def select_clips(
+        self, segments: list[dict], duration: float, top_n: int = TOP_N,
+        platform: str | None = None,
+    ) -> list[dict]:
+        windows = _build_windows(segments)
+        if not windows:
+            return []
+        prompt = _build_prompt(windows, duration, top_n)
+        resp = self.registry.complete(SYSTEM_PROMPT, prompt, temperature=0.2)
+        logger.info("clips seleccionados por %s (%s)", resp.provider, resp.model)
+        selections = _parse_response(resp.content)
+        return _to_clips(selections, windows, top_n, platform)
 
 
 def select_clips_safely(
@@ -112,11 +121,15 @@ def select_clips_safely(
         return detect_clips(segments, top_n, platform)
 
 
-def build_clip_selector() -> ClipSelector:
-    if (os.environ.get("EDGETAPE_LLM_MODEL")
-            or os.environ.get("EDGETAPE_LLM_API_KEY")
-            or os.environ.get("EDGETAPE_LLM_BASE_URL")):
-        return LLMClipSelector()
+def build_clip_selector(storage_root: Path | str | None = None) -> ClipSelector:
+    """Selector con la cadena de providers configurada (heurístico si no hay).
+
+    El orden de preferencia se controla con `EDGETAPE_LLM_PROVIDERS`
+    (NIM → Groq → Ollama → OpenAI por defecto).
+    """
+    registry = build_registry(storage_root)
+    if registry.available():
+        return RegistryClipSelector(registry)
     return HeuristicSelector()
 
 

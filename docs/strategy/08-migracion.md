@@ -40,7 +40,7 @@ la API; un job puede publicarse en una cuenta concreta identificada por ID.
 | 8 | Publicación manual **encola** en la cola | `main.py`, `publish.py` | Reintentos y cuotas |
 | 9 | `Clip.destinations` con consumidor real (ID de cuenta) | `publish.py`, `models.py` | Multi-destino real |
 | 10 | Sub-títulos SRT/VTT + timings por palabra | `media.py`, `transcriber.py` | Accesibilidad y repurposing |
-| 11 | Provider registry con NIM/Ollama/Groq + cuotas por provider | nuevo `providers/llm.py` | IA gratuita sostenible |
+| 11 | Provider registry con NIM/Ollama/Groq + cuotas por provider | nuevo `providers/llm.py` | IA gratuita sostenible — **hecho** (ver `03-arquitectura.md` §3.1) |
 
 **Criterios de salida**: un video de 1 hora produce clips de toda la duración
 del material; los clips exportados no tienen silencios > 2 s; la miniatura no

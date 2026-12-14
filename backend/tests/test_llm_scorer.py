@@ -6,6 +6,7 @@ import pytest
 from app.llm_scorer import (
     HeuristicSelector,
     LLMClipSelector,
+    RegistryClipSelector,
     _best_segment,
     _build_prompt,
     _build_windows,
@@ -148,8 +149,16 @@ def test_heuristic_selector_matches_detect_clips() -> None:
 
 
 def test_build_clip_selector_defaults_to_heuristic(monkeypatch) -> None:
-    for var in ("EDGETAPE_LLM_MODEL", "EDGETAPE_LLM_API_KEY", "EDGETAPE_LLM_BASE_URL"):
+    for var in (
+        "EDGETAPE_LLM_MODEL",
+        "EDGETAPE_LLM_API_KEY",
+        "EDGETAPE_LLM_BASE_URL",
+        "NVIDIA_API_KEY",
+        "EDGETAPE_NIM_API_KEY",
+        "EDGETAPE_GROQ_API_KEY",
+    ):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("EDGETAPE_OLLAMA_PROBE", "0")
     selector = build_clip_selector()
     assert isinstance(selector, HeuristicSelector)
 
@@ -157,5 +166,5 @@ def test_build_clip_selector_defaults_to_heuristic(monkeypatch) -> None:
 def test_build_clip_selector_uses_llm_when_configured(monkeypatch) -> None:
     monkeypatch.setenv("EDGETAPE_LLM_MODEL", "my-model")
     selector = build_clip_selector()
-    assert isinstance(selector, LLMClipSelector)
-    assert selector.model == "my-model"
+    assert isinstance(selector, RegistryClipSelector)
+    assert selector.registry.providers[0].model == "my-model"

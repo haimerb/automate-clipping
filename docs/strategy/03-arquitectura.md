@@ -56,6 +56,40 @@
 | `app/queue/` | Wrapper de Celery + backend local (thread/DB) | Envuelve `tasks.py` |
 | `app/providers/social/*` | Ya existen `youtube_publish.py`, `tiktok_publish.py`, `meta_publish.py` | Reutilizado |
 
+### 3.1 Registry de providers de LLM (implementado en Fase 1)
+
+`app/providers/llm.py` es el **único punto de entrada** a los modelos de
+lenguaje. El selector de clips (`llm_scorer.py`) y la metadata viral
+(`viral.py`) ya no implementan su propio cliente HTTP: ambos consumen el
+registry, que normaliza las APIs heterogéneas y decide a quién llamar.
+
+```python
+registry = build_registry(storage_root)      # orden: EDGETAPE_LLM_PROVIDERS
+resp = registry.complete(system, user)        # cae al siguiente si uno falla
+resp.provider                                 # "nvidia" | "groq" | "ollama" | "openai"
+```
+
+| Provider | API | Configuración | Notas |
+|---|---|---|---|
+| NVIDIA NIM | OpenAI-compatible (`integrate.api.nvidia.com/v1`) | `NVIDIA_API_KEY` / `EDGETAPE_NIM_API_KEY`, `EDGETAPE_NIM_MODEL` | Principal: créditos gratuitos |
+| Groq | OpenAI-compatible (`api.groq.com/openai/v1`) | `EDGETAPE_GROQ_API_KEY`, `EDGETAPE_GROQ_MODEL` | Respaldo con cadena de modelos (`*_FALLBACK_MODELS`) ante 400 |
+| Ollama | `/api/chat` nativo | `EDGETAPE_OLLAMA_URL`, `EDGETAPE_OLLAMA_MODEL` | Local, sin coste; probe desactivable (`EDGETAPE_OLLAMA_PROBE=0`) |
+| OpenAI-compatible | `/chat/completions` | `EDGETAPE_LLM_BASE_URL`, `EDGETAPE_LLM_MODEL`, `EDGETAPE_LLM_API_KEY` | Cualquier endpoint (vLLM, Together,LM Studio…) |
+
+**Reglas**:
+
+- **Fallback en cascada**: si un provider falla (red, 4xx, 5xx tras retries) se
+  prueba el siguiente; un 400 por modelo decomisionado rota al modelo de
+  respaldo sin reintentar (no se pierde la cadena por un modelo retirado).
+- **Cuota por provider**: `ProviderQuota` cuenta peticiones y tokens por día y
+  persiste en `<storage>/llm_usage.json`; si un provider agotó su cuota se
+  salta sin llamar (`EDGETAPE_LLM_MAX_REQUESTS_PER_DAY` y
+  `EDGETAPE_LLM_MAX_REQUESTS_<PROVIDER>`).
+- **Sin providers ⇒ heurístico**: el pipeline nunca se rompe por falta de IA;
+  los selectores y la metadata caen al heurístico local.
+- **Auditable**: cada respuesta trae `provider` y `model`, que quedan en el log
+  del job para saber qué modelo generó cada clip.
+
 ## 4. Persistencia
 
 **Decisión**: la media sigue en disco; **los metadatos pasan a SQL**.
