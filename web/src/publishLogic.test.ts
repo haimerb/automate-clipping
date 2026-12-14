@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_PLATFORM,
+  accountLabel,
   describeMismatch,
+  resolveAccountId,
   resolveDefaultDraft,
   resolveJobPlatform,
 } from "./publishLogic";
@@ -143,14 +145,14 @@ describe("resolveDefaultDraft", () => {
   it("usa defaultTargetPlatform si no hay override", () => {
     expect(resolveDefaultDraft("c1", "tiktok", accounts, {}, {})).toEqual({
       platform: "tiktok",
-      account: "TikTok Pro",
+      account: "acc-TikTok Pro",
     });
   });
 
   it("respeta la plataforma elegida a mano", () => {
     expect(resolveDefaultDraft("c1", "tiktok", accounts, { c1: "youtube_shorts" }, {})).toEqual({
       platform: "youtube_shorts",
-      account: "Canal YT",
+      account: "acc-Canal YT",
     });
   });
 
@@ -160,9 +162,20 @@ describe("resolveDefaultDraft", () => {
       "youtube",
       accounts,
       { c1: "youtube" },
+      { c1: "acc-Canal YT" },
+    );
+    expect(result.account).toBe("acc-Canal YT");
+  });
+
+  it("resuelve el nombre legacy de una cuenta al ID (ADR-005)", () => {
+    const result = resolveDefaultDraft(
+      "c1",
+      "youtube",
+      accounts,
+      { c1: "youtube" },
       { c1: "Canal YT" },
     );
-    expect(result.account).toBe("Canal YT");
+    expect(result.account).toBe("acc-Canal YT");
   });
 
   it("descarta una cuenta que no aplica a la plataforma", () => {
@@ -171,12 +184,35 @@ describe("resolveDefaultDraft", () => {
       "youtube",
       accounts,
       { c1: "youtube" },
-      { c1: "TikTok Pro" },
+      { c1: "acc-TikTok Pro" },
     );
-    expect(result.account).toBe("Canal YT");
+    expect(result.account).toBe("acc-Canal YT");
   });
 
   it("devuelve cuenta vacía si no hay cuentas de esa plataforma", () => {
     expect(resolveDefaultDraft("c1", "instagram_reels", accounts, {}, {}).account).toBe("");
+  });
+});
+
+describe("resolveAccountId / accountLabel", () => {
+  const accounts = [makeAccount("youtube", "Canal YT")];
+
+  it("resuelve por ID", () => {
+    expect(resolveAccountId(accounts, "acc-Canal YT")).toBe("acc-Canal YT");
+  });
+
+  it("resuelve por nombre legacy", () => {
+    expect(resolveAccountId(accounts, "Canal YT")).toBe("acc-Canal YT");
+  });
+
+  it("devuelve el valor tal cual si no existe", () => {
+    expect(resolveAccountId(accounts, "desconocida")).toBe("desconocida");
+    expect(resolveAccountId(accounts, null)).toBeNull();
+  });
+
+  it("muestra el nombre legible de la cuenta", () => {
+    expect(accountLabel(accounts, "acc-Canal YT")).toBe("Canal YT");
+    expect(accountLabel(accounts, "Canal YT")).toBe("Canal YT");
+    expect(accountLabel(accounts, "", "fallback")).toBe("fallback");
   });
 });

@@ -98,6 +98,12 @@ def _job_description(clip: Clip) -> str:
 def _platform_account(
     store: JobStore, job: Job, platform: str, account: str | None
 ) -> LinkedAccount | None:
+    """Resuelve la cuenta destino.
+
+    `account` es el ID de `linked_accounts` (ADR-005). Por compatibilidad
+    (dual-read) también acepta el nombre, que es lo que guardaban los
+    destinos y las colas anteriores al cambio.
+    """
     platform_key = PLATFORM_ACCOUNT_MAP.get(platform, "otros")
     db = SessionLocal()
     try:
@@ -106,22 +112,53 @@ def _platform_account(
             LinkedAccount.platform == platform_key,
         )
         if account:
+            by_id = db.scalar(q.where(LinkedAccount.id == account).limit(1))
+            if by_id is not None:
+                return by_id
             return db.scalar(q.where(LinkedAccount.name == account).limit(1))
         return db.scalar(q.order_by(LinkedAccount.created_at))
     finally:
         db.close()
 
 
+def _resolve_account_id(accounts: list[LinkedAccount], account: str | None) -> str | None:
+    """Traduce el destino (ID o nombre legacy) al ID de la cuenta."""
+    if not account:
+        return None
+    for acc in accounts:
+        if acc.id == account:
+            return acc.id
+    for acc in accounts:
+        if acc.name == account:
+            return acc.id
+    return None
+
+
 def _already_published(
-    store: JobStore, job_id: str, clip_id: str, platform: str, account: str | None = None
+    store: JobStore,
+    job_id: str,
+    clip_id: str,
+    platform: str,
+    account_id: str | None = None,
+    account_name: str | None = None,
 ) -> bool:
-    return any(
-        p.clip_id == clip_id
-        and p.platform == platform
-        and p.account == account
-        and p.status in PUBLISHED_STATUSES
-        for p in store.get_posts(job_id)
-    )
+    """Idempotencia por (clip, plataforma, cuenta).
+
+    Se comparan el ID y el nombre para que los posts anteriores al ADR-005
+    (que guardaban el nombre) sigan evitando la republicación.
+    """
+    for p in store.get_posts(job_id):
+        if p.clip_id != clip_id or p.platform != platform:
+            continue
+        if p.status not in PUBLISHED_STATUSES:
+            continue
+        if account_id and p.account == account_id:
+            return True
+        if account_name and (p.account == account_name or p.account_name == account_name):
+            return True
+        if not account_id and not account_name and not p.account:
+            return True
+    return False
 
 
 def _is_refresh_token(token: str) -> bool:
@@ -146,16 +183,16 @@ def _extract_api_error(exc: Exception) -> tuple[int, str]:
 
 
 def _notify_upload_failure(
-    store: JobStore, platform: str, account_name: str | None, status_code: int, reason: str
+    store: JobStore, platform: str, account_id: str | None, status_code: int, reason: str
 ) -> None:
     """Registra fallos relevantes (rate-limit/cuota) en la cola persistente para
     que la rotación y el backoff funcionen igual que con YouTube."""
-    if not account_name:
+    if not account_id:
         return
     if status_code in (400, 429, 403) and reason:
         from .publish_queue import get_queue_manager
         get_queue_manager(store).record_upload(
-            platform, account_name, False, status_code, reason=reason
+            platform, account_id, False, status_code, reason=reason
         )
 
 
@@ -166,7 +203,16 @@ async def publish_one(
     platform: str = "youtube_shorts",
     account: str | None = None,
 ) -> PlatformPost | None:
-    if _already_published(store, job.id, clip.id, platform, account):
+    """Publica un clip.
+
+    `account` es el ID de la cuenta (`linked_accounts.id`); por compatibilidad
+    también se acepta el nombre (dual-read).
+    """
+    linked = _platform_account(store, job, platform, account)
+    account_id = linked.id if linked else account
+    account_name = linked.name if linked else None
+
+    if _already_published(store, job.id, clip.id, platform, account_id, account_name):
         return None
 
     from .scorer import _limits_for
@@ -181,7 +227,6 @@ async def publish_one(
     if not path.exists():
         return None
 
-    linked = _platform_account(store, job, platform, account)
     token = (linked.token if linked else None) or ""
     creds = yt.creds_for(linked)
     upload_limit_hit = False
@@ -199,7 +244,7 @@ async def publish_one(
                 upload_limit_hit = True
                 from .publish_queue import get_queue_manager
                 get_queue_manager(store).record_upload(
-                    platform, linked.name if linked else account, False, 400,
+                    platform, account_id or "", False, 400,
                     reason="uploadLimitExceeded",
                 )
             logger.warning(
@@ -224,7 +269,8 @@ async def publish_one(
                 status="publicado",
                 url=video["url"],
                 method="youtube_api",
-                account=linked.name if linked else None,
+                account=account_id,
+                account_name=account_name,
             )
 
     account_name = linked.name if linked else None
@@ -239,7 +285,7 @@ async def publish_one(
                 )
             except Exception as exc:  # noqa: BLE001
                 status_code, reason = _extract_api_error(exc)
-                _notify_upload_failure(store, platform, account_name, status_code, reason)
+                _notify_upload_failure(store, platform, account_id, status_code, reason)
                 logger.warning(
                     "subida a TikTok falló (%s %s); usando respaldo",
                     status_code, reason or exc,
@@ -247,14 +293,15 @@ async def publish_one(
                 tk_result = None
             if tk_result:
                 from .publish_queue import get_queue_manager
-                get_queue_manager(store).record_upload(platform, account_name, True)
+                get_queue_manager(store).record_upload(platform, account_id or "", True)
                 return store.create_post(
                     job.id, clip.id,
                     platform=platform,
                     status="publicado",
                     url=tk_result.get("url"),
                     method="tiktok_api",
-                    account=account_name,
+                    account=account_id,
+                    account_name=account_name,
                 )
 
     # ── Facebook / Instagram (Graph API) ──────────────────────────────────
@@ -282,7 +329,7 @@ async def publish_one(
                         )
             except Exception as exc:  # noqa: BLE001
                 status_code, reason = _extract_api_error(exc)
-                _notify_upload_failure(store, platform, account_name, status_code, reason)
+                _notify_upload_failure(store, platform, account_id, status_code, reason)
                 logger.warning(
                     "subida a %s falló (%s %s); usando respaldo",
                     platform, status_code, reason or exc,
@@ -290,14 +337,15 @@ async def publish_one(
                 meta_result = None
             if meta_result:
                 from .publish_queue import get_queue_manager
-                get_queue_manager(store).record_upload(platform, account_name, True)
+                get_queue_manager(store).record_upload(platform, account_id or "", True)
                 return store.create_post(
                     job.id, clip.id,
                     platform=platform,
                     status="publicado",
                     url=meta_result.get("url"),
                     method="meta_api",
-                    account=account_name,
+                    account=account_id,
+                    account_name=account_name,
                 )
     else:
         manual_error = None
@@ -308,7 +356,8 @@ async def publish_one(
         status="listo",
         url=PLATFORM_UPLOAD_URLS.get(platform),
         method="manual",
-        account=account_name,
+        account=account_id,
+        account_name=account_name,
         error=(
             "Límite diario del canal alcanzado (uploadLimitExceeded). "
             "Sube el video manualmente en YouTube Studio o espera a mañana."
@@ -338,18 +387,18 @@ async def publish_all(
     marked = [c for c in store.get_clips(job.id) if c.publish]
     tasks = []
     for clip in marked:
-        target_account = account
-        if not target_account:
+        target_id = _resolve_account_id(linked_accounts, account)
+        if not target_id:
             best = qm.get_best_account(platform, linked_accounts)
-            target_account = best.name if best else None
+            target_id = best.id if best else None
 
         # Si hay cuentas vinculadas pero ninguna disponible ahora mismo
         # (cooldown / rate-limit / cuota del día), encolamos igualmente con la
         # primera cuenta: process_queue espera el delay y reintenta.
-        if not target_account and linked_accounts:
-            target_account = linked_accounts[0].name
+        if not target_id and linked_accounts:
+            target_id = linked_accounts[0].id
 
-        if not target_account:
+        if not target_id:
             store.create_post(job.id, clip.id, platform=platform, status="listo",
                             url=PLATFORM_UPLOAD_URLS.get(platform), method="manual")
             continue
@@ -358,7 +407,7 @@ async def publish_all(
             job_id=job.id,
             clip_id=clip.id,
             platform=platform,
-            account_name=target_account,
+            account_id=target_id,
             priority=clip.index,
         )
         tasks.append(task)
@@ -417,17 +466,17 @@ async def auto_publish_clip(
     finally:
         db.close()
 
-    target_account = account
-    if not target_account:
+    target_id = _resolve_account_id(linked_accounts, account)
+    if not target_id:
         best = qm.get_best_account(platform, linked_accounts)
-        target_account = best.name if best else None
+        target_id = best.id if best else None
 
     # Mismo fix que publish_all: hay cuentas, solo en cooldown → encolar y
     # dejar que process_queue espere el MIN_DELAY_BETWEEN_UPLOADS.
-    if not target_account and linked_accounts:
-        target_account = linked_accounts[0].name
+    if not target_id and linked_accounts:
+        target_id = linked_accounts[0].id
 
-    if not target_account:
+    if not target_id:
         store.create_post(job.id, clip.id, platform=platform, status="listo",
                         url=PLATFORM_UPLOAD_URLS.get(platform), method="manual")
         return
@@ -436,7 +485,7 @@ async def auto_publish_clip(
         job_id=job_id,
         clip_id=clip_id,
         platform=platform,
-        account_name=target_account,
+        account_id=target_id,
         priority=clip.index,
     )
     qm.enqueue(task)

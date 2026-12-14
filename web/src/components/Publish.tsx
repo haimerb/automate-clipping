@@ -36,7 +36,9 @@ import {
 } from "../api";
 import type { Clip, Destination, Job, LinkedAccount, PlatformPost } from "../api";
 import {
+  accountLabel,
   describeMismatch as describeMismatchForTarget,
+  resolveAccountId,
   resolveDefaultDraft,
   resolveJobPlatform,
 } from "../publishLogic";
@@ -116,7 +118,7 @@ export default function Publish({ job, clips, onUpdateClip, onBack, onJobChange 
           const platform = draftPlatform[clip.id] ?? defaultTargetPlatform;
           const available = accountsForPlatform(list, platform);
           if (!draftAccount[clip.id] && available[0]) {
-            setDraftAccount((prev) => ({ ...prev, [clip.id]: available[0].name }));
+            setDraftAccount((prev) => ({ ...prev, [clip.id]: available[0].id }));
           }
         }
       })
@@ -135,6 +137,11 @@ export default function Publish({ job, clips, onUpdateClip, onBack, onJobChange 
       const key = `${p.clip_id}|${p.platform}|${p.account ?? ""}`;
       if (key in map) continue;
       map[key] = p;
+      // Los posts anteriores al ADR-005 guardaban el nombre de la cuenta.
+      if (p.account_name) {
+        const legacyKey = `${p.clip_id}|${p.platform}|${p.account_name}`;
+        if (!(legacyKey in map)) map[legacyKey] = p;
+      }
     }
     return map;
   }, [posts]);
@@ -157,7 +164,7 @@ export default function Publish({ job, clips, onUpdateClip, onBack, onJobChange 
   function changeDraftPlatform(clipId: string, platform: string) {
     setDraftPlatform((prev) => ({ ...prev, [clipId]: platform }));
     const available = accountsForPlatform(accounts, platform);
-    setDraftAccount((prev) => ({ ...prev, [clipId]: available[0]?.name ?? "" }));
+    setDraftAccount((prev) => ({ ...prev, [clipId]: available[0]?.id ?? "" }));
   }
 
   async function addDestination(clip: Clip) {
@@ -247,7 +254,7 @@ export default function Publish({ job, clips, onUpdateClip, onBack, onJobChange 
         const next = { ...prev };
         for (const clip of selected) {
           if (!touched.has(clip.id)) {
-            next[clip.id] = available[0]?.name ?? "";
+            next[clip.id] = available[0]?.id ?? "";
           }
         }
         return next;
@@ -302,9 +309,13 @@ export default function Publish({ job, clips, onUpdateClip, onBack, onJobChange 
     setPublishingAll(false);
   }
 
-  function getAccountStatusLabel(accountName: string): { label: string; color: "success" | "warning" | "error" | "default" } {
+  function getAccountStatusLabel(accountValue: string): { label: string; color: "success" | "warning" | "error" | "default" } {
     if (!queueStatus) return { label: "Desconocido", color: "default" };
-    const quotaKey = Object.keys(queueStatus.account_quotas).find(k => k.endsWith(`:${accountName}`) || k.includes(accountName));
+    // Las cuotas se indexan por ID de cuenta (`plataforma:<id>`); los archivos
+    // de cuotas anteriores al ADR-005 usaban el nombre.
+    const quotaKey = Object.keys(queueStatus.account_quotas).find(
+      (k) => k.endsWith(`:${accountValue}`) || k.includes(accountValue),
+    );
     if (!quotaKey) return { label: "Sin cola", color: "default" };
     const quota = queueStatus.account_quotas[quotaKey];
     switch (quota.status) {
@@ -629,10 +640,16 @@ export default function Publish({ job, clips, onUpdateClip, onBack, onJobChange 
                             </Typography>
                           )}
                           {clipDests.map((dest, index) => {
-                            const post = postByDest[`${clip.id}|${dest.platform}|${dest.account}`];
+                            const post =
+                              postByDest[`${clip.id}|${dest.platform}|${dest.account}`] ??
+                              postByDest[
+                                `${clip.id}|${dest.platform}|${accountLabel(accounts, dest.account, dest.account_name)}`
+                              ];
                             const key = `${clip.id}|${index}`;
                             const busyHere = busy === key;
-                            const accountStatus = getAccountStatusLabel(dest.account);
+                            const accountStatus = getAccountStatusLabel(
+                              resolveAccountId(accounts, dest.account) ?? dest.account,
+                            );
                             const mismatch = describeMismatchForTarget(
                               clip,
                               dest.platform,
@@ -664,7 +681,7 @@ export default function Publish({ job, clips, onUpdateClip, onBack, onJobChange 
                                       sx={{ fontSize: "0.78rem" }}
                                     >
                                       {dest.account
-                                        ? `→ ${dest.account}`
+                                        ? `→ ${accountLabel(accounts, dest.account, dest.account_name)}`
                                         : "→ sin cuenta vinculada"}
                                     </Typography>
                                     {post && (

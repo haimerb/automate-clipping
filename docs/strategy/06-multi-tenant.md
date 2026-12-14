@@ -73,6 +73,13 @@ Eso rompe idempotencia, cuotas y trazabilidad.
 Durante la transición se mantiene `account_name` como campo legacy en
 `clips_destinations` y `posts` para no romper datos ni UIs.
 
+**Estado (PR #74)**: implementado. `PlatformPost.account` es el ID y
+`PlatformPost.account_name` el nombre legible; `UploadTask.account_id` y las
+cuotas de la cola (`plataforma:<id>`) también usan el ID. La lectura es
+dual-read: `publish_one` acepta ID o nombre, así que los destinos guardados
+antes del cambio siguen funcionando. El frontend guarda el ID en
+`Clip.destinations[].account` y muestra el nombre resuelto.
+
 Consecuencias resueltas:
 - idempotencia de publicación (`publish.py:44`) con clave `(clip, platform, account_id)`;
 - cuota por cuenta con `owner_id`/workspace (`publish_queue.py:180`);

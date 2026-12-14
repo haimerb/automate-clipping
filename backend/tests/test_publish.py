@@ -112,7 +112,8 @@ def test_publish_fallback_creates_ready_post(tmp_path, auth_headers, sample_vide
     assert post.status == "listo"
     assert post.url == pubmod.STUDIO_UPLOAD_URL
     assert post.method == "manual"
-    assert post.account == "Canal Respaldo"
+    assert post.account_name == "Canal Respaldo"
+    assert post.account
     assert post.clip_id == clip.id
     assert store.get_clips(job_id)[0].exported is True
 
@@ -144,7 +145,8 @@ def test_publish_real_upload(tmp_path, auth_headers, sample_video, job_template,
     assert post.status == "publicado"
     assert post.method == "youtube_api"
     assert post.url == "https://www.youtube.com/watch?v=vid123"
-    assert post.account == "Canal Real"
+    assert post.account_name == "Canal Real"
+    assert post.account
 
 
 def test_publish_real_upload_env_fallback(tmp_path, auth_headers, sample_video, job_template, monkeypatch) -> None:
@@ -255,7 +257,7 @@ def test_publish_upload_limit_exceeded_pauses_channel(
     qm._save_state()
 
     client, store, job_id = _done_job(tmp_path, job_template)
-    client.post(
+    acc_id = client.post(
         "/api/accounts",
         json={
             "platform": "youtube",
@@ -266,7 +268,7 @@ def test_publish_upload_limit_exceeded_pauses_channel(
             "client_secret": "fake_secret",
         },
         headers=auth_headers,
-    )
+    ).json()["id"]
     monkeypatch.setattr(ytpub, "is_configured", lambda: True)
 
     async def failing_upload(*args, **kwargs):
@@ -283,10 +285,10 @@ def test_publish_upload_limit_exceeded_pauses_channel(
     assert post.error is not None
     assert "uploadLimitExceeded" in post.error
 
-    can, reason = qm.can_upload("youtube_shorts", "Canal Limitado")
+    can, reason = qm.can_upload("youtube_shorts", acc_id)
     assert can is False
     assert reason.startswith("quota_exceeded_until_")
-    quota = qm._quotas.get("youtube_shorts:Canal Limitado")
+    quota = qm._quotas.get(f"youtube_shorts:{acc_id}")
     assert quota is not None
     assert quota.status == AccountStatus.QUOTA_EXCEEDED
     assert quota.last_error == "límite diario del canal (uploadLimitExceeded)"
@@ -302,7 +304,7 @@ def test_publish_other_errors_do_not_pause_channel(
     qm._save_state()
 
     client, store, job_id = _done_job(tmp_path, job_template)
-    client.post(
+    acc_id = client.post(
         "/api/accounts",
         json={
             "platform": "youtube",
@@ -313,7 +315,7 @@ def test_publish_other_errors_do_not_pause_channel(
             "client_secret": "fake_secret",
         },
         headers=auth_headers,
-    )
+    ).json()["id"]
     monkeypatch.setattr(ytpub, "is_configured", lambda: True)
 
     async def failing_upload(*args, **kwargs):
@@ -328,9 +330,9 @@ def test_publish_other_errors_do_not_pause_channel(
     assert post.status == "listo"
     assert post.error is None
 
-    can, _ = qm.can_upload("youtube_shorts", "Canal Genérico")
+    can, _ = qm.can_upload("youtube_shorts", acc_id)
     assert can is True
-    quota = qm._quotas.get("youtube_shorts:Canal Genérico")
+    quota = qm._quotas.get(f"youtube_shorts:{acc_id}")
     assert quota is None or quota.status != AccountStatus.QUOTA_EXCEEDED
 
 
@@ -414,7 +416,8 @@ def test_publish_clip_endpoint(tmp_path, auth_headers, sample_video, job_templat
     assert body["platform"] == "youtube_shorts"
     assert body["status"] == "listo"
     assert body["url"] == pubmod.STUDIO_UPLOAD_URL
-    assert body["account"] == "Canal Destino"
+    assert body["account_name"] == "Canal Destino"
+    assert body["account"]
 
 
 def test_publish_clip_endpoint_returns_existing_when_duplicated(
@@ -465,7 +468,8 @@ def test_publish_clip_resolves_account_by_platform(
         headers=auth_headers,
     )
     assert resp.status_code == 201
-    assert resp.json()["account"] == "Solo TikTok"
+    assert resp.json()["account_name"] == "Solo TikTok"
+    assert resp.json()["account"]
 
     job = store.get_job(job_id)
     linked = pubmod._platform_account(store, job, "tiktok", "Solo YouTube")
@@ -501,7 +505,8 @@ def test_publish_tiktok_uses_direct_link(tmp_path, auth_headers, sample_video, j
     assert post.status == "listo"
     assert post.url == "https://www.tiktok.com/upload"
     assert post.method == "manual"
-    assert post.account == "Mi TikTok"
+    assert post.account_name == "Mi TikTok"
+    assert post.account
 
 
 def test_publish_facebook_reels_uses_direct_link(
@@ -522,7 +527,8 @@ def test_publish_facebook_reels_uses_direct_link(
     assert post is not None
     assert post.status == "listo"
     assert post.url == "https://www.facebook.com/reels/create"
-    assert post.account == "Mi Página"
+    assert post.account_name == "Mi Página"
+    assert post.account
 
 
 def test_publish_tiktok_never_uses_youtube_api(tmp_path, auth_headers, sample_video, job_template, monkeypatch) -> None:
@@ -699,7 +705,8 @@ def test_publish_tiktok_api_upload(tmp_path, auth_headers, sample_video, job_tem
     assert post.status == "publicado"
     assert post.method == "tiktok_api"
     assert post.url == "https://www.tiktok.com/@mi/video/1234"
-    assert post.account == "Mi TikTok API"
+    assert post.account_name == "Mi TikTok API"
+    assert post.account
 
 
 def test_publish_tiktok_api_error_falls_back(tmp_path, auth_headers, sample_video, job_template, monkeypatch) -> None:
@@ -712,7 +719,7 @@ def test_publish_tiktok_api_error_falls_back(tmp_path, auth_headers, sample_vide
     qm._save_state()
 
     client, store, job_id = _done_job(tmp_path, job_template)
-    client.post(
+    acc_id = client.post(
         "/api/accounts",
         json={
             "platform": "tiktok",
@@ -721,7 +728,7 @@ def test_publish_tiktok_api_error_falls_back(tmp_path, auth_headers, sample_vide
             "token": "SYS.faketoken",
         },
         headers=auth_headers,
-    )
+    ).json()["id"]
     monkeypatch.setenv("EDGETAPE_TIKTOK_CLIENT_KEY", "client-key-env")
     monkeypatch.setenv("EDGETAPE_TIKTOK_CLIENT_SECRET", "client-secret-env")
 
@@ -738,10 +745,10 @@ def test_publish_tiktok_api_error_falls_back(tmp_path, auth_headers, sample_vide
     assert post.method == "manual"
     assert post.url == "https://www.tiktok.com/upload"
 
-    can, reason = qm.can_upload("tiktok", "TikTok Con Límite")
+    can, reason = qm.can_upload("tiktok", acc_id)
     assert can is False
     assert reason.startswith("rate_limited_until_")
-    quota = qm._quotas.get("tiktok:TikTok Con Límite")
+    quota = qm._quotas.get(f"tiktok:{acc_id}")
     assert quota is not None
     assert quota.status == publish_queue.AccountStatus.RATE_LIMITED
 
@@ -773,7 +780,8 @@ def test_publish_facebook_api_upload(tmp_path, auth_headers, sample_video, job_t
     assert post.status == "publicado"
     assert post.method == "meta_api"
     assert post.url == "https://www.facebook.com/watch/?v=vidfb"
-    assert post.account == "Mi Página API"
+    assert post.account_name == "Mi Página API"
+    assert post.account
 
 
 def test_publish_facebook_api_error_falls_back(tmp_path, auth_headers, sample_video, job_template, monkeypatch) -> None:
@@ -846,20 +854,20 @@ def test_raise_max_uploads_unblocks_daily_cap(tmp_path) -> None:
 
     qm = PublishQueueManager(JobStore(tmp_path / "storage"))
     qm.MAX_UPLOADS_PER_DAY = 5
-    q = AccountQuota(account_name="Canal", platform="youtube_shorts", uploads_today=5)
-    qm._quotas["youtube_shorts:Canal"] = q
+    q = AccountQuota(account_id="acc-canal", platform="youtube_shorts", uploads_today=5)
+    qm._quotas["youtube_shorts:acc-canal"] = q
     qm._save_state()
 
-    can, reason = qm.can_upload("youtube_shorts", "Canal")
+    can, reason = qm.can_upload("youtube_shorts", "acc-canal")
     assert not can
     assert reason == "daily_limit_reached"
-    assert qm._quotas["youtube_shorts:Canal"].status == AccountStatus.QUOTA_EXCEEDED
+    assert qm._quotas["youtube_shorts:acc-canal"].status == AccountStatus.QUOTA_EXCEEDED
 
     qm.MAX_UPLOADS_PER_DAY = 9
-    can, reason = qm.can_upload("youtube_shorts", "Canal")
+    can, reason = qm.can_upload("youtube_shorts", "acc-canal")
     assert can
     assert reason == "daily_limit_raised"
-    assert qm._quotas["youtube_shorts:Canal"].status == AccountStatus.HEALTHY
+    assert qm._quotas["youtube_shorts:acc-canal"].status == AccountStatus.HEALTHY
 
 
 def test_platform_upload_limit_not_released_by_max(tmp_path) -> None:
@@ -867,9 +875,9 @@ def test_platform_upload_limit_not_released_by_max(tmp_path) -> None:
 
     qm = PublishQueueManager(JobStore(tmp_path / "storage"))
     qm.MAX_UPLOADS_PER_DAY = 99
-    qm.record_upload("youtube_shorts", "Canal", False, 400, reason="uploadLimitExceeded")
+    qm.record_upload("youtube_shorts", "acc-canal", False, 400, reason="uploadLimitExceeded")
 
-    can, reason = qm.can_upload("youtube_shorts", "Canal")
+    can, reason = qm.can_upload("youtube_shorts", "acc-canal")
     assert not can
     assert reason.startswith("quota_exceeded_until_")
 
@@ -880,15 +888,15 @@ def test_retry_at_awaits_min_delay_and_backoff(tmp_path) -> None:
     qm = PublishQueueManager(JobStore(tmp_path / "storage"))
     qm.MIN_DELAY_BETWEEN_UPLOADS = 120
 
-    q = AccountQuota(account_name="Canal", platform="youtube_shorts", last_upload=1000)
+    q = AccountQuota(account_id="acc-canal", platform="youtube_shorts", last_upload=1000)
     assert qm._retry_at_for(q, "min_delay_not_met_120s", 1000) == 1120
 
-    qr = AccountQuota(account_name="Canal", platform="youtube_shorts")
+    qr = AccountQuota(account_id="acc-canal", platform="youtube_shorts")
     qr.status = AccountStatus.RATE_LIMITED
     qr.next_retry_at = 555
     assert qm._retry_at_for(qr, "rate_limited", 100) == 555
 
-    qq = AccountQuota(account_name="Canal", platform="youtube_shorts")
+    qq = AccountQuota(account_id="acc-canal", platform="youtube_shorts")
     qq.status = AccountStatus.QUOTA_EXCEEDED
     qq.quota_reset_at = 9999
     assert qm._retry_at_for(qq, "quota_exceeded_until_9999", 100) == 9999
@@ -902,7 +910,7 @@ def test_publish_queue_recovers_corrupt_file_from_tmp(tmp_path) -> None:
     store = JobStore(tmp_path / "storage")
     qm = PublishQueueManager(store)
     qm.enqueue(
-        UploadTask(job_id="j1", clip_id="c1", platform="youtube_shorts", account_name="Canal")
+        UploadTask(job_id="j1", clip_id="c1", platform="youtube_shorts", account_id="acc-canal")
     )
 
     good = qm.queue_file.read_text(encoding="utf-8")
@@ -923,14 +931,132 @@ def test_publish_queue_two_instances_do_not_lose_tasks(tmp_path) -> None:
     for i in range(5):
         a.enqueue(
             UploadTask(
-                job_id=f"j{i}", clip_id=f"c{i}", platform="youtube_shorts", account_name="Canal"
+                job_id=f"j{i}", clip_id=f"c{i}", platform="youtube_shorts", account_id="acc-canal"
             )
         )
-        b.record_upload("youtube_shorts", "Canal", True)
+        b.record_upload("youtube_shorts", "acc-canal", True)
 
     c = PublishQueueManager(store)
     assert len(c._queue) == 5
     assert [t.clip_id for t in c._queue] == ["c0", "c1", "c2", "c3", "c4"]
-    quota = c._quotas["youtube_shorts:Canal"]
+    quota = c._quotas["youtube_shorts:acc-canal"]
     assert quota.uploads_today == 5
     assert json.loads(c.queue_file.read_text(encoding="utf-8")) is not None
+
+
+# ── ADR-005: la cuenta se identifica por ID, no por nombre ────────────────
+
+
+def test_publish_stores_account_id_and_name(
+    tmp_path, auth_headers, sample_video, job_template, monkeypatch
+) -> None:
+    from app.publish_queue import get_queue_manager
+
+    qm = get_queue_manager(JobStore(tmp_path / "storage"))
+    qm._quotas.clear()
+    qm._save_state()
+
+    client, store, job_id = _done_job(tmp_path, job_template)
+    acc_id = client.post(
+        "/api/accounts",
+        json={"platform": "youtube", "name": "Canal ID", "handle": "@x", "token": None},
+        headers=auth_headers,
+    ).json()["id"]
+    monkeypatch.setattr(ytpub, "is_configured", lambda: False)
+
+    job = store.get_job(job_id)
+    clip = store.get_clips(job_id)[0]
+    post = asyncio.run(
+        pubmod.publish_one(store, job, clip, platform="youtube_shorts", account=acc_id)
+    )
+    assert post is not None
+    assert post.account == acc_id
+    assert post.account_name == "Canal ID"
+
+
+def test_publish_accepts_legacy_account_name(
+    tmp_path, auth_headers, sample_video, job_template, monkeypatch
+) -> None:
+    """Dual-read: un destino guardado con el nombre sigue funcionando."""
+    client, store, job_id = _done_job(tmp_path, job_template)
+    acc_id = client.post(
+        "/api/accounts",
+        json={"platform": "youtube", "name": "Canal Legacy", "handle": "@x", "token": None},
+        headers=auth_headers,
+    ).json()["id"]
+    monkeypatch.setattr(ytpub, "is_configured", lambda: False)
+
+    job = store.get_job(job_id)
+    clip = store.get_clips(job_id)[0]
+    post = asyncio.run(
+        pubmod.publish_one(store, job, clip, platform="youtube_shorts", account="Canal Legacy")
+    )
+    assert post is not None
+    assert post.account == acc_id
+    assert post.account_name == "Canal Legacy"
+
+
+def test_publish_is_idempotent_after_renaming_account(
+    tmp_path, auth_headers, sample_video, job_template, monkeypatch
+) -> None:
+    """Renombrar la cuenta no debe permitir republicar el mismo clip."""
+    client, store, job_id = _done_job(tmp_path, job_template)
+    acc = client.post(
+        "/api/accounts",
+        json={
+            "platform": "youtube",
+            "name": "Antes",
+            "handle": "@x",
+            "token": "1//REFRESH123",
+            "client_id": "client-id",
+            "client_secret": "client-secret",
+        },
+        headers=auth_headers,
+    ).json()
+
+    async def fake_upload(*args, **kwargs):
+        return {"id": "vidRenamed", "url": "https://www.youtube.com/watch?v=vidRenamed"}
+
+    monkeypatch.setattr(ytpub, "upload_video", fake_upload)
+
+    job = store.get_job(job_id)
+    clip = store.get_clips(job_id)[0]
+    first = asyncio.run(
+        pubmod.publish_one(store, job, clip, platform="youtube_shorts", account=acc["id"])
+    )
+    assert first is not None
+    assert first.status == "publicado"
+
+    # Se renombra la cuenta: el post guarda el ID y el nombre viejo.
+    client.patch(
+        f"/api/accounts/{acc['id']}",
+        json={"platform": "youtube", "name": "Despues", "handle": "@x"},
+        headers=auth_headers,
+    )
+    second = asyncio.run(
+        pubmod.publish_one(store, job, clip, platform="youtube_shorts", account=acc["id"])
+    )
+    assert second is None, "no debe republicar el mismo clip en la misma cuenta"
+
+
+def test_publish_queue_task_keeps_account_id(tmp_path, auth_headers, sample_video, job_template) -> None:
+    """Las tareas de la cola guardan el ID de la cuenta."""
+    client, store, job_id = _done_job(tmp_path, job_template)
+    acc_id = client.post(
+        "/api/accounts",
+        json={"platform": "youtube", "name": "Canal Cola", "handle": "@x", "token": None},
+        headers=auth_headers,
+    ).json()["id"]
+
+    resp = client.patch(
+        f"/api/jobs/{job_id}",
+        json={"auto_publish": True, "auto_publish_platform": "youtube_shorts",
+              "auto_publish_account": acc_id},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["auto_publish_account"] == acc_id
+
+    queue = client.get(f"/api/jobs/{job_id}/publish-queue", headers=auth_headers).json()
+    for task in queue["tasks"]:
+        assert task["account"] == acc_id
