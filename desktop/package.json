@@ -1,0 +1,18 @@
+{
+  "name": "edgetape-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Edgetape como aplicación de escritorio: shell Electron sobre el motor FastAPI local",
+  "main": "main.js",
+  "packageManager": "pnpm@9.15.4",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "dist": "electron-builder --win",
+    "dist:dir": "electron-builder --dir"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

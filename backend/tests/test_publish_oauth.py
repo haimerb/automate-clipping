@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app import meta_publish as metapub
 from app import tiktok_publish as tiktok
-from app.auth import media_token, verify_media_token
+from app.auth import media_token, oauth_state, verify_media_token, verify_oauth_state
 from app.main import create_app
 from app.models import Clip
 from app.storage import JobStore
@@ -24,6 +24,22 @@ def _account(client: TestClient, headers: dict, platform: str, **extra) -> dict:
     resp = client.post("/api/accounts", json=body, headers=headers)
     assert resp.status_code == 201, resp.text
     return resp.json()
+
+
+def _state_param(auth_url: str) -> str:
+    """Extrae el parámetro `state` de una URL de autorización."""
+    from urllib.parse import parse_qs, urlparse
+
+    return parse_qs(urlparse(auth_url).query)["state"][0]
+
+
+def _user_id(client: TestClient, headers: dict) -> str:
+    return client.get("/api/auth/me", headers=headers).json()["id"]
+
+
+def _state(client: TestClient, headers: dict, account_id: str) -> str:
+    """State firmado igual al que emite el endpoint de auth."""
+    return oauth_state(account_id, _user_id(client, headers))
 
 
 def _saved(client: TestClient, headers: dict, account_id: str) -> dict:
@@ -58,7 +74,9 @@ def test_tiktok_auth_url_uses_account_creds(
     assert payload["auth_url"].startswith(tiktok.AUTH_URL)
     assert "client_key=key-123" in payload["auth_url"]
     assert "scope=video.upload%2Cvideo.publish" in payload["auth_url"]
-    assert f"state={account['id']}" in payload["auth_url"]
+    state = _state_param(payload["auth_url"])
+    assert state != account["id"]
+    assert verify_oauth_state(state) == (account["id"], _user_id(client, auth_headers))
     assert payload["redirect_uri"].endswith("/api/tiktok/callback")
 
 
@@ -85,11 +103,11 @@ def test_tiktok_callback_stores_refresh_token(
 
     monkeypatch.setattr("app.tiktok_publish.exchange_code", _fake_exchange)
     resp = client.get(
-        f"/api/tiktok/callback?code=code-abc&state={account['id']}",
+        f"/api/tiktok/callback?code=code-abc&state={_state(client, auth_headers, account['id'])}",
         follow_redirects=False,
     )
     assert resp.status_code == 302
-    assert resp.headers["location"] == "/?tiktok=connected"
+    assert resp.headers["location"] == "/#/cuentas?tiktok=connected"
 
     assert _saved(client, auth_headers, account["id"])["token"] == "rt-999"
 
@@ -103,9 +121,69 @@ def test_tiktok_callback_without_token_redirects_error(
     )
     monkeypatch.setattr("app.tiktok_publish.exchange_code", lambda *a, **k: {})
     resp = client.get(
-        f"/api/tiktok/callback?code=x&state={account['id']}", follow_redirects=False
+        f"/api/tiktok/callback?code=x&state={_state(client, auth_headers, account['id'])}",
+        follow_redirects=False,
     )
-    assert resp.headers["location"] == "/?tiktok=error"
+    assert resp.headers["location"] == "/#/cuentas?tiktok=error"
+
+
+def test_oauth_callback_rejects_unsigned_state(
+    tmp_path: Path, auth_headers: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un `state` sin firma no puede vincular el código a una cuenta ajena."""
+    client = _client(tmp_path)
+    account = _account(
+        client, auth_headers, "tiktok", client_id="key-123", client_secret="sec-123"
+    )
+    called = {"exchange": False}
+
+    def _fake_exchange(code, creds, c=None):
+        called["exchange"] = True
+        return {"refresh_token": "rt-falso"}
+
+    monkeypatch.setattr("app.tiktok_publish.exchange_code", _fake_exchange)
+    resp = client.get(
+        f"/api/tiktok/callback?code=code-abc&state={account['id']}", follow_redirects=False
+    )
+    assert resp.headers["location"] == "/#/cuentas?tiktok=error"
+    assert called["exchange"] is False
+    assert _saved(client, auth_headers, account["id"])["token"] is None
+
+
+def test_oauth_callback_rejects_tampered_state(
+    tmp_path: Path, auth_headers: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Alterar una parte del state firmado lo invalida."""
+    client = _client(tmp_path)
+    account = _account(
+        client, auth_headers, "tiktok", client_id="key-123", client_secret="sec-123"
+    )
+    state = _state(client, auth_headers, account["id"])
+    tampered = state[:-1] + ("0" if state[-1] != "0" else "1")
+    resp = client.get(
+        f"/api/tiktok/callback?code=code-abc&state={tampered}", follow_redirects=False
+    )
+    assert resp.headers["location"] == "/#/cuentas?tiktok=error"
+
+
+def test_oauth_state_expires(
+    tmp_path: Path, auth_headers: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un state viejo (fuera de la ventana de 30 min) se rechaza."""
+    client = _client(tmp_path)
+    account = _account(
+        client, auth_headers, "tiktok", client_id="key-123", client_secret="sec-123"
+    )
+    user_id = _user_id(client, auth_headers)
+    issued = "1000000000"  # 2001: muy en el pasado
+    from app.auth import _state_sig
+
+    sig = _state_sig(f"{account['id']}|{user_id}|{issued}")
+    resp = client.get(
+        f"/api/tiktok/callback?code=code-abc&state={account['id']}.{user_id}.{issued}.{sig}",
+        follow_redirects=False,
+    )
+    assert resp.headers["location"] == "/#/cuentas?tiktok=error"
 
 
 def test_tiktok_default_privacy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,9 +277,10 @@ def test_meta_callback_links_page_for_facebook(
         ],
     )
     resp = client.get(
-        f"/api/meta/callback?code=c&state={account['id']}", follow_redirects=False
+        f"/api/meta/callback?code=c&state={_state(client, auth_headers, account['id'])}",
+        follow_redirects=False,
     )
-    assert resp.headers["location"] == "/?meta=connected"
+    assert resp.headers["location"] == "/#/cuentas?meta=connected"
     saved = _saved(client, auth_headers, account["id"])
     assert saved["handle"] == "page-1"
     assert saved["name"] == "Mi Página"
@@ -224,9 +303,10 @@ def test_meta_callback_links_instagram_business(
         ],
     )
     resp = client.get(
-        f"/api/meta/callback?code=c&state={account['id']}", follow_redirects=False
+        f"/api/meta/callback?code=c&state={_state(client, auth_headers, account['id'])}",
+        follow_redirects=False,
     )
-    assert resp.headers["location"] == "/?meta=connected"
+    assert resp.headers["location"] == "/#/cuentas?meta=connected"
     saved = _saved(client, auth_headers, account["id"])
     assert saved["handle"] == "ig-42"
     assert saved["name"] == "@mifoto"
@@ -248,9 +328,10 @@ def test_meta_callback_without_instagram_business(
         ],
     )
     resp = client.get(
-        f"/api/meta/callback?code=c&state={account['id']}", follow_redirects=False
+        f"/api/meta/callback?code=c&state={_state(client, auth_headers, account['id'])}",
+        follow_redirects=False,
     )
-    assert resp.headers["location"] == "/?meta=no_instagram"
+    assert resp.headers["location"] == "/#/cuentas?meta=no_instagram"
 
 
 def test_meta_list_targets_parses_pages() -> None:

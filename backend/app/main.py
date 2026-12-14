@@ -18,7 +18,9 @@ from .auth import (
     get_current_user,
     get_current_user_media,
     hash_password,
+    oauth_state,
     verify_media_token,
+    verify_oauth_state,
     verify_password,
 )
 from . import ai_generate as aigen
@@ -602,7 +604,10 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
                     "Sin ellas igual puedes usar el respaldo con enlace a Studio."
                 ),
             )
-        return {"auth_url": ytpub.auth_url(account.id, creds), "redirect_uri": creds.redirect_uri}
+        return {
+            "auth_url": ytpub.auth_url(oauth_state(account.id, user.id), creds),
+            "redirect_uri": creds.redirect_uri,
+        }
 
     @app.get("/api/youtube/callback")
     def youtube_callback(
@@ -611,20 +616,23 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         request: Request,
         db: Session = Depends(get_db),
     ) -> RedirectResponse:
-        account = db.get(LinkedAccount, state)
-        if account is None:
-            return RedirectResponse("/?youtube=error", status_code=302)
+        parsed = verify_oauth_state(state)
+        if parsed is None:
+            return RedirectResponse("/#/cuentas?youtube=error", status_code=302)
+        account = db.get(LinkedAccount, parsed[0])
+        if account is None or account.user_id != parsed[1] or account.platform != "youtube":
+            return RedirectResponse("/#/cuentas?youtube=error", status_code=302)
         derived_uri = f"{str(request.base_url).rstrip('/')}/api/youtube/callback"
         creds = ytpub.creds_for(account, redirect_uri=derived_uri)
         if creds is None:
-            return RedirectResponse("/?youtube=error", status_code=302)
+            return RedirectResponse("/#/cuentas?youtube=error", status_code=302)
         try:
             refresh_token = ytpub.exchange_code(code, creds)
         except Exception:  # noqa: BLE001
-            return RedirectResponse("/?youtube=error", status_code=302)
+            return RedirectResponse("/#/cuentas?youtube=error", status_code=302)
         account.token = refresh_token
         db.commit()
-        return RedirectResponse("/?youtube=connected", status_code=302)
+        return RedirectResponse("/#/cuentas?youtube=connected", status_code=302)
 
     @app.get("/api/accounts/{account_id}/tiktok/auth")
     def tiktok_auth_url(
@@ -654,7 +662,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
                 ),
             )
         return {
-            "auth_url": tiktok_pub.auth_url(account.id, creds),
+            "auth_url": tiktok_pub.auth_url(oauth_state(account.id, user.id), creds),
             "redirect_uri": creds.redirect_uri,
         }
 
@@ -665,23 +673,26 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         request: Request,
         db: Session = Depends(get_db),
     ) -> RedirectResponse:
-        account = db.get(LinkedAccount, state)
-        if account is None or account.platform != "tiktok":
-            return RedirectResponse("/?tiktok=error", status_code=302)
+        parsed = verify_oauth_state(state)
+        if parsed is None:
+            return RedirectResponse("/#/cuentas?tiktok=error", status_code=302)
+        account = db.get(LinkedAccount, parsed[0])
+        if account is None or account.user_id != parsed[1] or account.platform != "tiktok":
+            return RedirectResponse("/#/cuentas?tiktok=error", status_code=302)
         derived_uri = f"{str(request.base_url).rstrip('/')}/api/tiktok/callback"
         creds = tiktok_pub.creds_for(account, redirect_uri=derived_uri)
         if creds is None:
-            return RedirectResponse("/?tiktok=error", status_code=302)
+            return RedirectResponse("/#/cuentas?tiktok=error", status_code=302)
         try:
             payload = tiktok_pub.exchange_code(code, creds)
         except Exception:  # noqa: BLE001
-            return RedirectResponse("/?tiktok=error", status_code=302)
+            return RedirectResponse("/#/cuentas?tiktok=error", status_code=302)
         refresh_token = payload.get("refresh_token")
         if not refresh_token:
-            return RedirectResponse("/?tiktok=error", status_code=302)
+            return RedirectResponse("/#/cuentas?tiktok=error", status_code=302)
         account.token = str(refresh_token)
         db.commit()
-        return RedirectResponse("/?tiktok=connected", status_code=302)
+        return RedirectResponse("/#/cuentas?tiktok=connected", status_code=302)
 
     @app.get("/api/accounts/{account_id}/meta/auth")
     def meta_auth_url(
@@ -712,7 +723,10 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
                     "define EDGETAPE_META_CLIENT_ID y EDGETAPE_META_CLIENT_SECRET."
                 ),
             )
-        return {"auth_url": metapub.auth_url(account.id, creds), "redirect_uri": creds.redirect_uri}
+        return {
+            "auth_url": metapub.auth_url(oauth_state(account.id, user.id), creds),
+            "redirect_uri": creds.redirect_uri,
+        }
 
     @app.get("/api/meta/callback")
     def meta_callback(
@@ -722,24 +736,27 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         db: Session = Depends(get_db),
     ) -> RedirectResponse:
         """Facebook Login → Page Access Token + cuenta de Instagram business."""
-        account = db.get(LinkedAccount, state)
-        if account is None or account.platform not in ("facebook", "instagram"):
-            return RedirectResponse("/?meta=error", status_code=302)
+        parsed = verify_oauth_state(state)
+        if parsed is None:
+            return RedirectResponse("/#/cuentas?meta=error", status_code=302)
+        account = db.get(LinkedAccount, parsed[0])
+        if account is None or account.user_id != parsed[1] or account.platform not in ("facebook", "instagram"):
+            return RedirectResponse("/#/cuentas?meta=error", status_code=302)
         derived_uri = f"{str(request.base_url).rstrip('/')}/api/meta/callback"
         creds = metapub.creds_for(account, redirect_uri=derived_uri)
         if creds is None:
-            return RedirectResponse("/?meta=error", status_code=302)
+            return RedirectResponse("/#/cuentas?meta=error", status_code=302)
         try:
             user_token = metapub.exchange_code(code, creds)
             targets = metapub.list_targets(user_token)
         except Exception:  # noqa: BLE001
-            return RedirectResponse("/?meta=error", status_code=302)
+            return RedirectResponse("/#/cuentas?meta=error", status_code=302)
         if not targets:
-            return RedirectResponse("/?meta=empty", status_code=302)
+            return RedirectResponse("/#/cuentas?meta=empty", status_code=302)
         if account.platform == "instagram":
             match = next((t for t in targets if t["ig_user_id"]), None)
             if match is None:
-                return RedirectResponse("/?meta=no_instagram", status_code=302)
+                return RedirectResponse("/#/cuentas?meta=no_instagram", status_code=302)
             account.handle = match["ig_user_id"]
             account.name = f"@{match['ig_username']}" if match["ig_username"] else account.name
         else:
@@ -748,7 +765,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
             account.name = match["page_name"] or account.name
         account.token = match["page_token"]
         db.commit()
-        return RedirectResponse("/?meta=connected", status_code=302)
+        return RedirectResponse("/#/cuentas?meta=connected", status_code=302)
 
     # ── jobs ──────────────────────────────────────────
 
