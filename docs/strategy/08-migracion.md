@@ -30,8 +30,8 @@ la API; un job puede publicarse en una cuenta concreta identificada por ID.
 
 | # | Trabajo | Ficheros | Impacto esperado |
 |---|---|---|---|
-| 1 | VAD en transcripción (`vad_filter=True`) + `silencedetect` para detectar pausas | `transcriber.py`, nuevo `audio.py` | Cortes con verdad de audio |
-| 2 | Export que **elimina silencios internos** y opcionalmente fillers | `media.py` | Clips compactos |
+| 1 | VAD en transcripción (`vad_filter=True`) + `silencedetect` para detectar pausas | `transcriber.py`, nuevo `audio.py` | Cortes con verdad de audio — **hecho** |
+| 2 | Export que **elimina silencios internos** y opcionalmente fillers | `media.py` | Clips compactos — **hecho** (fillers quedan fuera de este PR) |
 | 3 | Selector LLM **por lotes** con índice global + fallback por lote | `llm_scorer.py` | Cobertura de toda la grabación |
 | 4 | TTS: caché por hash + SSML + perfil de voz por canal | `narration.py`, `ai_generate.py` | Consistencia y coste |
 | 5 | Storyboard explícito (plano, encuadre, duración, query, recurso) | `ai_generate.py` → `domain/storyboard.py` | Control y editabilidad |

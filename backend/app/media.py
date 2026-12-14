@@ -85,6 +85,45 @@ def probe_duration(path: str | Path) -> float:
         raise RuntimeError("ffprobe returned no duration")
 
 
+def probe_frame_rate(path: str | Path) -> float:
+    """Frame rate medio del video (0.0 si no se puede determinar)."""
+    cmd = [
+        FFPROBE, "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "stream=avg_frame_rate",
+        "-of", "json",
+        str(path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            return 0.0
+        stream = json.loads(result.stdout)["streams"][0]
+        num, _, den = str(stream.get("avg_frame_rate") or "0/1").partition("/")
+        fps = float(num) / float(den or 1)
+        return fps if fps > 0 else 0.0
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def has_audio_stream(path: str | Path) -> bool:
+    """Si el archivo tiene pista de audio (para no colgar el filtro `aselect`)."""
+    cmd = [
+        FFPROBE, "-v", "error",
+        "-select_streams", "a:0",
+        "-show_entries", "stream=index",
+        "-of", "json",
+        str(path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            return False
+        return bool(json.loads(result.stdout).get("streams"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def cut_clip(
     src: str | Path,
     start: float,
@@ -92,6 +131,9 @@ def cut_clip(
     out: str | Path,
     mode: str = "vertical_blur",
     caption: str | None = None,
+    remove_silence: bool = False,
+    silence_threshold_db: float = -30.0,
+    min_silence: float = 1.5,
 ) -> None:
     """Corta un clip. `mode` controla el formato de salida:
     - "vertical_blur": 1080x1920 (9:16) con fondo borroso, contenido completo.
@@ -101,6 +143,11 @@ def cut_clip(
     Si `caption` se pasa y `EDGETAPE_BURN_SUBTITLES=1` está activo, se quema la
     línea del clip como subtítulo estilo viral (blanco con borde azul EDGE y
     trazo amarillo MARK), reutilizando la fuente cross-platform de miniaturas.
+
+    Con `remove_silence` se detectan los huecos de silencio del tramo y se
+    recortan: el video y el audio se selectionan con la misma expresión, así
+    que no se desincronizan. Si ffmpeg no puede aplicar los filtros, el clip
+    se vuelve a cortar de forma lineal (el export nunca falla por esto).
     """
     import os
     burn = os.environ.get("EDGETAPE_BURN_SUBTITLES") == "1"
@@ -131,11 +178,44 @@ def cut_clip(
             vf = f"{vf},{over}"
         else:
             vf = f"format=yuv420p,{over}"
+
+    af = ""
+    used_silence_filter = False
+    if remove_silence:
+        try:
+            from .audio import detect_silences, keep_ranges, select_expression
+
+            silences = detect_silences(
+                src, start, end, threshold_db=silence_threshold_db, min_duration=min_silence
+            )
+            ranges = keep_ranges(start, end, silences)
+            if len(ranges) > 1:
+                expr = select_expression(ranges, offset=start)
+                fps = probe_frame_rate(src)
+                pts = f"setpts=N/{fps:.6f}/TB" if fps > 0 else "setpts=N/FRAME_RATE/TB"
+                trim = f"select={expr},{pts}"
+                vf = f"{trim},{vf}" if vf else trim
+                if has_audio_stream(src):
+                    af = f"aselect={expr},asetpts=N/SR/TB"
+                used_silence_filter = True
+        except Exception:  # noqa: BLE001 — el recorte lineal siempre funciona
+            af = ""
+            used_silence_filter = False
+
     if vf:
         cmd += ["-vf", vf]
+    if af:
+        cmd += ["-af", af]
     cmd += [str(out)]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
+        if used_silence_filter:
+            # Fallback: corte lineal sin filtros de silencio.
+            cut_clip(
+                src, start, end, out, mode=mode, caption=caption,
+                remove_silence=False,
+            )
+            return
         raise RuntimeError(f"ffmpeg cut failed: {result.stderr.strip()}")
 
 

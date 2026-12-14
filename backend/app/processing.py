@@ -341,6 +341,23 @@ def _export_mode_for(job: Job, platform: str) -> str:
 _HORIZONTAL_PLATFORMS = frozenset({"youtube", "otros"})
 
 
+def _silence_options() -> dict:
+    """Ajustes de eliminación de silencios para los exports.
+
+    `EDGETAPE_REMOVE_SILENCE=0` deja el clip tal cual (corte lineal). Por
+    defecto se quitan los huecos de silencio de más de
+    `EDGETAPE_MIN_SILENCE` segundos: es lo que separa un clip publicable de
+    uno con pausas muertas.
+    """
+    if os.environ.get("EDGETAPE_REMOVE_SILENCE", "1") == "0":
+        return {}
+    return {
+        "remove_silence": True,
+        "silence_threshold_db": float(os.environ.get("EDGETAPE_SILENCE_THRESHOLD_DB", "-30")),
+        "min_silence": float(os.environ.get("EDGETAPE_MIN_SILENCE", "1.5")),
+    }
+
+
 async def export_clip(
     job_id: str,
     clip_id: str,
@@ -387,6 +404,7 @@ async def export_clip(
     await asyncio.to_thread(
         cut_clip, store.source_path(job_id), clip.start, end, out, mode,
         caption=clip.line or clip.script,
+        **_silence_options(),
     )
     return store.update_clip(
         job_id, clip_id, exported=True, export_name=out.name, export_platform=target,
