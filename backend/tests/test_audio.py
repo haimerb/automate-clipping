@@ -106,6 +106,28 @@ def test_detect_silences_usa_tiempos_absolutos(video_con_silencio: Path) -> None
     assert 2.5 <= start <= 4.5
 
 
+def _ffmpeg_version() -> str:
+    result = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True)
+    return result.stdout.splitlines()[0] if result.stdout else "desconocida"
+
+
+def _audio_probe(path: Path) -> tuple[int, str, str]:
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "a:0",
+            "-show_entries", "stream=index", "-of", "json", str(path),
+        ],
+        capture_output=True, text=True,
+    )
+    return result.returncode, result.stdout, result.stderr
+
+
+def test_sondeo_de_audio_encuentra_la_pista(video_con_silencio: Path) -> None:
+    rc, stdout, stderr = _audio_probe(video_con_silencio)
+    assert rc == 0, f"ffprobe rc={rc} stderr={stderr!r} stdout={stdout!r}"
+    assert json.loads(stdout).get("streams"), f"sin pistas de audio: {stdout!r}"
+
+
 def test_export_sin_silencios_quita_el_hueco(video_con_silencio: Path, tmp_path: Path) -> None:
     out = tmp_path / "limpio.mp4"
     cut_clip(
@@ -113,7 +135,14 @@ def test_export_sin_silencios_quita_el_hueco(video_con_silencio: Path, tmp_path:
         remove_silence=True, min_silence=1.0,
     )
     duracion = probe_duration(out)
-    assert 7.0 <= duracion <= 9.5
+    silences = detect_silences(
+        video_con_silencio, 0.0, 12.0, threshold_db=-30.0, min_duration=1.0
+    )
+    rc, stdout, stderr = _audio_probe(video_con_silencio)
+    assert 7.0 <= duracion <= 9.5, (
+        f"dur={duracion} silences={silences} probe_rc={rc} probe={stdout!r} "
+        f"probe_err={stderr!r} ffmpeg={_ffmpeg_version()}"
+    )
 
 
 def test_export_normal_conserva_el_hueco(video_con_silencio: Path, tmp_path: Path) -> None:
@@ -141,7 +170,9 @@ def test_export_sin_silencios_mantiene_audio_y_video_sincronizados(
     streams = json.loads(result.stdout)["streams"]
     duraciones = {s["codec_type"]: float(s["duration"]) for s in streams if "duration" in s}
     assert "video" in duraciones and "audio" in duraciones
-    assert abs(duraciones["video"] - duraciones["audio"]) < 0.5
+    assert abs(duraciones["video"] - duraciones["audio"]) < 0.5, (
+        f"duraciones={duraciones} ffmpeg={_ffmpeg_version()}"
+    )
 
 
 def test_opciones_de_silencio_por_defecto(monkeypatch) -> None:
