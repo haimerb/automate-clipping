@@ -852,6 +852,25 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
     def get_job(job_id: str, user: User = Depends(get_current_user)) -> Job:
         return owned_job(job_id, user.id)
 
+    @app.get("/api/jobs/{job_id}/storyboard")
+    def get_storyboard(job_id: str, user: User = Depends(get_current_user)) -> dict:
+        """Guion visual del job: una escena por idea narrada.
+
+        Si el job no tiene storyboard guardado (por ejemplo, un job antiguo),
+        se deriva de sus clips para no devolver un 404 vacío.
+        """
+        from .storyboard import Storyboard, build_from_clips
+
+        job = owned_job(job_id, user.id)
+        raw = store.get_storyboard(job.id)
+        if raw:
+            return Storyboard.from_dict(raw).to_dict()
+        clips = store.get_clips(job.id)
+        if not clips:
+            raise HTTPException(status_code=404, detail="El job no tiene storyboard")
+        platform = job.platform or "youtube_shorts"
+        return build_from_clips(clips, duration=job.duration or 0.0, platform=platform).to_dict()
+
     @app.get("/api/jobs/{job_id}/clips", response_model=list[Clip])
     def list_clips(job_id: str, user: User = Depends(get_current_user)) -> list[Clip]:
         job = owned_job(job_id, user.id)

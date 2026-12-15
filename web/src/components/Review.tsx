@@ -16,6 +16,7 @@ import type { Clip, Job } from "../api";
 import ClipPreview from "./ClipPreview";
 import ThumbnailPicker from "./ThumbnailPicker";
 import MonetizationPanel from "./MonetizationPanel";
+import StoryboardPanel from "./StoryboardPanel";
 import { MONO, ON_ACCENT } from "../theme";
 
 interface Props {
@@ -119,6 +120,14 @@ export default function Review({ job, clips, onUpdateClip, onBack, onNext }: Pro
         ) : (
           <>
             <Stack spacing={3} sx={{ mt: 4 }}>
+              <Paper sx={{ p: 3 }}>
+                <Typography variant="h6">Guion visual</Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                  Una escena por idea narrada, con su plano y su encuadre.
+                </Typography>
+                <StoryboardPanel jobId={job.id} />
+              </Paper>
+
               {selected.map((clip) => {
                 const isEditing = editingClip === clip.id;
                 return (

@@ -35,6 +35,7 @@ from pathlib import Path
 import httpx
 
 from . import materials
+from . import storyboard
 from . import videogen
 from .media import FFMPEG, FFPROBE, _emoji_strip, _find_font, probe_duration
 from .narration import build_narration
@@ -418,12 +419,20 @@ _SCRIPT_PROMPT = (
     "7. Devuelve 'queries': exactamente UNA keyword visual EN INGLÉS "
     "(2-5 palabras) por oración, en el MISMO orden y con la misma cantidad de "
     "elementos que oraciones. Ancla la query al sujeto visual del contexto "
-    "(ej. 'boca juniors stadium crowd'); no uses queries genéricas.\n\n"
+    "(ej. 'boca juniors stadium crowd'); no uses queries genéricas.\n"
+    "8. Devuelve 'shots': un objeto por oración, en el MISMO orden y con la "
+    "misma cantidad que las oraciones, con el plano y el encuadre de la "
+    "escena. 'plane' ∈ primer_plano | plano_medio | plano_general | detalle | "
+    "b_roll; 'framing' ∈ estatico | pan | zoom_in | zoom_out | tilt | aereo. "
+    "Usa primer_plano para la frase con impacto, detalle para datos "
+    "concretos, plano_general para dar contexto y b_roll para el material de "
+    "apoyo.\n\n"
     "Responde SOLO con JSON:\n"
     '{{"title": "<título efectivo y concreto>", "hook": "<gancho máx 60 caracteres>", '
     '"script": "<oración. Oración. Oración.>", "tags": ["tag1", "tag2"], '
     '"entities": ["..."], "visual_subject": "...", '
-    '"queries": ["city skyline", "happy family", "..."]}}'
+    '"queries": ["city skyline", "happy family", "..."], '
+    '"shots": [{{"plane": "primer_plano", "framing": "estatico"}}, ...]}}'
 )
 
 # Los bloques 2..N sólo llevan escenas: el título, el gancho y los tags ya salen
@@ -445,9 +454,14 @@ _SCRIPT_BLOCK_PROMPT = (
     "4. Sin emojis, sin rótulos. Usa las entidades y hechos del contexto.\n"
     "5. 'queries': exactamente UNA keyword visual EN INGLÉS (2-5 palabras) por "
     "oración, en el MISMO orden y con la misma cantidad de elementos que "
-    "oraciones. Ancla cada query al sujeto visual del contexto.\n\n"
+    "oraciones. Ancla cada query al sujeto visual del contexto.\n"
+    "6. 'shots': un objeto por oración, en el MISMO orden y con la misma "
+    "cantidad que oraciones, con 'plane' (primer_plano | plano_medio | "
+    "plano_general | detalle | b_roll) y 'framing' (estatico | pan | zoom_in | "
+    "zoom_out | tilt | aereo).\n\n"
     "Responde SOLO con JSON:\n"
-    '{{"script": "<oración. Oración.>", "queries": ["city skyline", "..."]}}'
+    '{{"script": "<oración. Oración.>", "queries": ["city skyline", "..."], '
+    '"shots": [{{"plane": "plano_medio", "framing": "estatico"}}, ...]}}'
 )
 
 # Reintento cuando el bloque viene corto: sin esto el guion de 6 min salía con
@@ -579,15 +593,40 @@ def _parse_script_json(content: str) -> dict:
         for q in (data.get("queries") or [])
         if str(q).strip()
     ]
+    shots = _parse_shots(data.get("shots"))
     return {
         "title": str(data.get("title", ""))[:100],
         "hook": str(data.get("hook", ""))[:70],
         "script": script,
         "tags": [str(t).lower().strip() for t in (data.get("tags") or [])][:15],
         "queries": queries,
+        "shots": shots,
         "entities": [str(e).strip() for e in (data.get("entities") or []) if str(e).strip()][:8],
-        "visual_subject": str(data.get("visual_subject") or "").strip()[:80],
+        "visual_subject": str(data.get("visual_subject", "")).strip()[:80],
     }
+
+
+def _parse_shots(raw: object) -> list[dict]:
+    """Normaliza los `shots` del LLM (plano + encuadre por escena).
+
+    El campo es opcional: si el modelo no lo manda, la lista queda vacía y el
+    storyboard deriva el plano de la posición de la escena.
+    """
+    if not isinstance(raw, list):
+        return []
+    shots: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        shots.append(
+            {
+                "plane": storyboard.normalize_plane(item.get("plane")),
+                "framing": storyboard.normalize_framing(item.get("framing")),
+                "query": " ".join(str(item.get("query") or "").split())[:60],
+            }
+        )
+    return shots
+
 
 
 def _script_sentences(script: str) -> list[str]:
@@ -628,8 +667,12 @@ def _ask_block(
     block_index: int, nblocks: int, words: int, total_words: int,
     scene_words: int, prev_sentences: list[str], prev_queries: list[str],
     context: str = "",
-) -> tuple[dict, list[str], list[str]]:
-    """Pide un bloque de escenas al LLM. Devuelve (metadata, oraciones, queries).
+) -> tuple[dict, list[str], list[str], list[dict]]:
+    """Pide un bloque de escenas al LLM.
+
+    Devuelve (metadata, oraciones, queries, shots). Los `shots` traen el plano
+    y el encuadre de cada escena (el storyboard); si el modelo no los manda,
+    la lista viene vacía y el storyboard los deriva.
 
     Solo el primer bloque trae metadata (título, gancho, tags) y conoce el
     total del guion; los demás escriben su tramo a ciegas con el contexto de las
@@ -714,13 +757,20 @@ def _ask_block(
     # cae a la capa siguiente) en vez de desalinear todo el guion.
     queries = [str(q).strip()[:60] for q in (parsed.get("queries") or [])][: len(sentences)]
     queries += [""] * (len(sentences) - len(queries))
+    # Los `shots` (plano + encuadre) son opcionales: si faltan, se rellenan con
+    # el valor por defecto y la query de su posición.
+    shots = [dict(s) for s in (parsed.get("shots") or [])][: len(sentences)]
+    for i, shot in enumerate(shots):
+        if not shot.get("query"):
+            shot["query"] = queries[i]
+    shots += [{"plane": "", "framing": "", "query": ""} for _ in range(len(sentences) - len(shots))]
     meta = (
         {"title": parsed.get("title", ""), "hook": parsed.get("hook", ""),
          "tags": parsed.get("tags", []), "entities": parsed.get("entities", []),
          "visual_subject": parsed.get("visual_subject", "")}
         if block_index == 0 else {}
     )
-    return meta, sentences, queries
+    return meta, sentences, queries, shots
 
 
 def write_script(
@@ -762,12 +812,13 @@ def write_script(
 
     sentences: list[str] = []
     queries: list[str] = []
+    shots_raw: list[dict] = []
     meta: dict = {}
     warnings: list[str] = []
     for i, span in enumerate(spans):
         block_words = scene_words * (span[0 + 1] - span[0])
         try:
-            got_meta, got_sentences, got_queries = _ask_block(
+            got_meta, got_sentences, got_queries, got_shots = _ask_block(
                 prompt, style, pname, nscenes, span, i, nblocks,
                 block_words, total_words, scene_words, sentences, queries,
                 context=context,
@@ -801,6 +852,7 @@ def write_script(
             meta = got_meta
         sentences.extend(got_sentences)
         queries.extend(got_queries)
+        shots_raw.extend(got_shots)
 
     if not sentences:
         raise ScriptGenerationError("el LLM no devolvió ninguna escena")
@@ -811,6 +863,7 @@ def write_script(
     # MISMO tamaño, si no la última escena se queda con la query de otra.
     sentences = sentences[:SCENES_MAX_SENTENCES]
     queries = queries[: len(sentences)]
+    shots_raw = shots_raw[: len(sentences)]
     entities = list(dict.fromkeys(
         [str(e).strip() for e in (meta.get("entities") or topic.get("entities") or [])
          if str(e).strip()]
@@ -839,15 +892,24 @@ def write_script(
         "cobertura del tema %.0f%%",
         nblocks, got_words, len(sentences), total_words, coverage * 100,
     )
-    shots = [
-        {
-            "i": i,
-            "sentence": sentence,
-            "query": queries[i] if i < len(queries) else "",
-            "shot_type": "hook" if i == 0 else ("cta" if i == len(sentences) - 1 else "b-roll"),
-        }
-        for i, sentence in enumerate(sentences)
-    ]
+    shots = []
+    for i, sentence in enumerate(sentences):
+        shot = shots_raw[i] if i < len(shots_raw) and isinstance(shots_raw[i], dict) else {}
+        query = str(shot.get("query") or "").strip() or (
+            queries[i] if i < len(queries) else ""
+        )
+        # Sin `shots` del LLM: la primera escena es el gancho y el resto b-roll.
+        fallback_plane = "primer_plano" if i == 0 else "b_roll"
+        shots.append(
+            {
+                "i": i,
+                "sentence": sentence,
+                "query": query,
+                "plane": storyboard.normalize_plane(shot.get("plane"), fallback_plane),
+                "framing": storyboard.normalize_framing(shot.get("framing")),
+                "shot_type": "hook" if i == 0 else ("cta" if i == len(sentences) - 1 else "b-roll"),
+            }
+        )
     return {
         "title": (meta.get("title") or "").strip()[:100] or prompt[:100],
         "hook": (meta.get("hook") or "").strip()[:70] or sentences[0][:70],
@@ -2367,6 +2429,17 @@ def generate_ai_video(
     assets = _fetch_scene_media(
         sentences, queries, size, tmp, topic=topic, report=report,
     )
+    # El storyboard: una escena por oración con su plano, encuadre y material.
+    # El material se guarda por nombre (los temporales se limpian al final).
+    script_info["storyboard"] = storyboard.build_from_script(
+        script_info,
+        timings=list(zip(starts, ends)),
+        assets=[
+            str(path_i.name) if i < len(assets) and assets[i][0] is not None else None
+            for i in range(n)
+        ],
+        platform=platform,
+    ).to_dict()
     video_count = sum(1 for _, is_v in assets if is_v)
     image_count = sum(1 for p, is_v in assets if p is not None and not is_v)
     stock_count = video_count + image_count
