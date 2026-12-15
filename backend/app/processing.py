@@ -15,6 +15,7 @@ from .media import cut_clip, extract_best_thumbnail, extract_multiple_thumbnails
 from .models import Clip
 from .scorer import TOP_N, _limits_for
 from .storage import JobStore
+from .storyboard import build_from_clips
 from .viral import build_metadata_generator, generate_clip_metadata
 from .youtube import download_youtube
 
@@ -241,6 +242,11 @@ async def run_job(job_id: str, store: JobStore, transcriber, selector=None) -> N
             _extract_thumbnails(source, clips, exports)
             store.save_clips(job_id, clips)
 
+            # El storyboard del guion generado: una escena por oración.
+            board = script_info.get("storyboard")
+            if isinstance(board, dict) and board.get("scenes"):
+                store.save_storyboard(job.id, board)
+
             job.transcriber = "ai_generate"
             job.scorer = "ai_generate"
             job.clip_count = len(clips)
@@ -311,6 +317,13 @@ async def run_job(job_id: str, store: JobStore, transcriber, selector=None) -> N
             exports.mkdir(parents=True, exist_ok=True)
             _extract_thumbnails(source, clips, exports)
             store.save_clips(job_id, clips)
+
+            # Un job de subida no tiene guion: su storyboard se deriva de los
+            # clips (cada clip es una escena).
+            store.save_storyboard(
+                job.id,
+                build_from_clips(clips, duration=duration, platform=platform).to_dict(),
+            )
 
             job.transcriber = "colab-whisper" if colab_transcription else transcriber.name
             job.scorer = selector.name

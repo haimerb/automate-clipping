@@ -34,7 +34,7 @@ la API; un job puede publicarse en una cuenta concreta identificada por ID.
 | 2 | Export que **elimina silencios internos** y opcionalmente fillers | `media.py` | Clips compactos — **hecho** (fillers quedan fuera de este PR) |
 | 3 | Selector LLM **por lotes** con índice global + fallback por lote | `llm_scorer.py` | Cobertura de toda la grabación — **hecho** (lotes de 12 ventanas, numeración global, score 0-100) |
 | 4 | TTS: caché por hash + SSML + perfil de voz por canal | `narration.py`, `ai_generate.py` | Consistencia y coste — **hecho** (caché por hash + `EDGETAPE_VOICE_<PLATFORM>`; SSML fuera: edge-tts no acepta SSML) |
-| 5 | Storyboard explícito (plano, encuadre, duración, query, recurso) | `ai_generate.py` → `domain/storyboard.py` | Control y editabilidad |
+| 5 | Storyboard explícito (plano, encuadre, duración, query, recurso) | `ai_generate.py` → `domain/storyboard.py` | Control y editabilidad — **hecho** (nuevo `storyboard.py`: el LLM devuelve plano+encuadre por escena, se persiste `storyboard.json` y hay `GET /api/jobs/{id}/storyboard` + panel en la UI; la edición del storyboard queda pendiente) |
 | 6 | Imágenes: dimensiones al provider + smart crop + dedupe perceptual | `providers/images.py`, `materials.py` | Encuadre correcto |
 | 7 | Miniaturas: plantillas con brand kit (fin del fútbol hardcodeado) | `media.py`, `branding.py` | Miniatura correcta por marca |
 | 8 | Publicación manual **encola** en la cola | `main.py`, `publish.py` | Reintentos y cuotas |

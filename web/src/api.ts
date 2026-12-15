@@ -52,6 +52,30 @@ export interface Thumbnail {
   selected: boolean;
 }
 
+/** Una escena del guion visual: una idea narrada con su plano. */
+export interface StoryboardScene {
+  index: number;
+  start: number;
+  end: number;
+  duration: number;
+  narration: string;
+  plane: string;
+  framing: string;
+  query: string;
+  asset: string | null;
+  title: string;
+}
+
+/** El guion visual de un job: una escena por idea. */
+export interface Storyboard {
+  title: string;
+  platform: string;
+  duration: number;
+  /** "ai" (guion generado) o "clips" (derivado de los clips de un job). */
+  source: string;
+  scenes: StoryboardScene[];
+}
+
 export interface Destination {
   platform: string;
   /** ID de `linked_accounts` (ADR-005). Por compatibilidad puede venir el
@@ -505,6 +529,10 @@ export function listJobs(): Promise<Job[]> {
 
 export function getClips(jobId: string): Promise<Clip[]> {
   return request<Clip[]>(`/api/jobs/${jobId}/clips`);
+}
+
+export function getStoryboard(jobId: string): Promise<Storyboard> {
+  return request<Storyboard>(`/api/jobs/${jobId}/storyboard`);
 }
 
 export function setClipPublish(jobId: string, clipId: string, publish: boolean): Promise<Clip> {
