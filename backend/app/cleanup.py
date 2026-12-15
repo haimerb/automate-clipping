@@ -9,6 +9,7 @@ Qué hace:
   las más antiguas que superen `--days`.
 - `ai_tmp/`: borra carpetas de scene files de jobs ya terminados hace más de
   `--days` o de jobs que ya no existen (fallo a mitad del render).
+- `tts_cache/`: borra las entradas de locución con más de `--cache-days` días.
 - `--purge`: vacía por completo la media (fuente + exports) de un job, igual que
   `DELETE /api/jobs/{id}/media` pero sin necesitar el servidor ni el token.
 """
@@ -19,6 +20,7 @@ import argparse
 import os
 
 from .storage import JobStore
+from .tts_cache import TtsCache
 
 
 def main() -> int:
@@ -31,6 +33,12 @@ def main() -> int:
     parser.add_argument("--days", type=float, default=7.0, help="edad mínima para borrar")
     parser.add_argument("--keep", type=int, default=1, help="versiones a conservar en previous/")
     parser.add_argument("--job", help="purga la media de un job concreto y sale")
+    parser.add_argument(
+        "--cache-days",
+        type=float,
+        default=30.0,
+        help="edad de las entradas de la caché de locución (0 = borrar todo)",
+    )
     args = parser.parse_args()
 
     store = JobStore(args.storage)
@@ -47,6 +55,14 @@ def main() -> int:
     result = store.sweep_media(max_age_days=args.days, keep=args.keep)
     mb = result["bytes"] / (1024 * 1024)
     print(f"storage {store.root}: {result['files']} archivos, {mb:.1f} MB liberados")
+
+    cache = TtsCache(store.root)
+    cached = cache.sweep(max_age_days=args.cache_days)
+    if cached["files"]:
+        print(
+            f"caché de locución: {cached['files']} entradas, "
+            f"{cached['bytes'] / (1024 * 1024):.1f} MB liberados"
+        )
     return 0
 
 

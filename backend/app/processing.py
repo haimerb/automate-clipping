@@ -67,7 +67,8 @@ async def _ensure_source(job, store: JobStore):
         tmp = job_dir / "ai_tmp"
         try:
             await asyncio.to_thread(
-                ai_generate.generate_ai_video, meta, meta_path, source, tmp
+                ai_generate.generate_ai_video, meta, meta_path, source, tmp,
+                store.root,
             )
         except ai_generate.ScriptGenerationError:
             # Sin guion no hay video: antes caía a un guion determinístico que

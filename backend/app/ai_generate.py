@@ -27,6 +27,7 @@ import math
 import os
 import random
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -40,6 +41,7 @@ from .narration import build_narration
 from .providers import images as ai_images
 from .providers import video as ai_video
 from .scorer import _content_words
+from .tts_cache import TtsCache, cache_key
 
 logger = logging.getLogger(__name__)
 
@@ -927,11 +929,42 @@ async def _edge_tts_save(text: str, voice: str, out: Path, rate: str | None = No
 _LAST_TTS_PROVIDER: str | None = None
 
 
-def build_voiceover(text: str, voice: str | None, out: Path) -> str | None:
+def _voice_for_platform(voice: str | None, platform: str | None = None) -> str:
+    """Voz explícita del job > voz del canal > voz por defecto.
+
+    El perfil por canal permite que un canal corporativo y uno de Shorts
+    suenen distinto sin tocar cada job: `EDGETAPE_VOICE_TIKTOK=es-ES-ElviraNeural`
+    y `EDGETAPE_VOICE_DEFAULT=es-MX-DaliaNeural`.
+    """
+    if voice:
+        return _resolve_voice(voice)
+    if platform:
+        # La clave va en mayúsculas: en Linux las variables de entorno
+        # distinguen mayúsculas (en Windows no) y el perfil debe funcionar en
+        # ambos sistemas.
+        env_key = "EDGETAPE_VOICE_" + str(platform).strip().upper().replace("-", "_")
+        configured = os.environ.get(env_key, "").strip()
+        if configured:
+            return _resolve_voice(configured)
+    default = os.environ.get("EDGETAPE_VOICE_DEFAULT", "").strip()
+    if default:
+        return _resolve_voice(default)
+    return DEFAULT_VOICE
+
+
+def build_voiceover(
+    text: str,
+    voice: str | None,
+    out: Path,
+    cache_root: Path | str | None = None,
+) -> str | None:
     """Edge-TTS con respaldo gTTS; sin voz si ambos fallan o no están instalados.
 
     `EDGETAPE_TTS_PROVIDER=none` desactiva la síntesis (tests y renders sin voz).
     `EDGETAPE_TTS_RATE` ajusta la velocidad de edge-tts (ej. "+5%", "-5%").
+
+    Con `cache_root` la locución se guarda en la caché por hash del texto: un
+    rerender del mismo guion reutiliza el audio ya sintetizado.
     """
     global _LAST_TTS_PROVIDER
     _LAST_TTS_PROVIDER = None
@@ -940,6 +973,19 @@ def build_voiceover(text: str, voice: str | None, out: Path) -> str | None:
         return None
     target = _resolve_voice(voice)
     rate = os.environ.get("EDGETAPE_TTS_RATE") or None
+
+    cache = TtsCache(cache_root)
+    key = cache_key(text, target, rate)
+    cached = cache.get(key)
+    if cached is not None and not _cache_entry_is_stale(cached, provider):
+        try:
+            shutil.copyfile(cached.path, out)
+            _LAST_TTS_PROVIDER = cached.provider or provider
+            logger.info("voz desde caché (%s, %s)", _LAST_TTS_PROVIDER, target)
+            return str(out)
+        except OSError as exc:
+            logger.warning("no se pudo copiar la voz cacheada (%s)", exc)
+
     if provider not in {"gtts"}:
         edge_error: Exception | None = None
         # edge-tts usa un WebSocket público: un fallo transitorio de red no
@@ -949,6 +995,7 @@ def build_voiceover(text: str, voice: str | None, out: Path) -> str | None:
                 asyncio.run(_edge_tts_save(text, target, out, rate=rate))
                 if out.exists() and out.stat().st_size > 0:
                     _LAST_TTS_PROVIDER = "edge"
+                    cache.put(key, out, "edge", target, rate)
                     logger.info("voz edge-tts OK (%s)", target)
                     return str(out)
                 raise RuntimeError("edge-tts devolvió archivo vacío")
@@ -963,11 +1010,29 @@ def build_voiceover(text: str, voice: str | None, out: Path) -> str | None:
         gTTS(text=text, lang="es", slow=False).save(str(out))
         if out.exists() and out.stat().st_size > 0:
             _LAST_TTS_PROVIDER = "gtts"
+            cache.put(key, out, "gtts", target, rate)
             logger.info("voz gTTS OK (respaldo robótico)")
             return str(out)
     except Exception as exc:  # noqa: BLE001
         logger.warning("gTTS FAILED (%s); video sin voz", exc)
     return None
+
+
+def _cache_entry_is_stale(entry, configured_provider: str) -> bool:
+    """Una entrada sintetizada con gTTS no debe fijar la voz degradada.
+
+    Si el provider configurado no es gTTS explícito y edge-tts vuelve a estar
+    disponible, la entrada se considera caduca y se vuelve a sintetizar.
+    """
+    if entry.provider != "gtts":
+        return False
+    if configured_provider == "gtts":
+        return False
+    try:
+        import edge_tts  # noqa: F401
+    except Exception:  # noqa: BLE001
+        return False
+    return True
 
 
 # ── Visuales (Pillow + ffmpeg) ──────────────────────────────
@@ -2227,7 +2292,13 @@ def _mix_music(voice: str | None, total: float, music: Path, out: Path) -> str |
 # ── Entrada usada por el pipeline ───────────────────────────
 
 
-def generate_ai_video(meta: dict, meta_path: Path | None, source: str | Path, tmp: Path) -> dict:
+def generate_ai_video(
+    meta: dict,
+    meta_path: Path | None,
+    source: str | Path,
+    tmp: Path,
+    cache_root: Path | str | None = None,
+) -> dict:
     """Genera el video de origen a partir de generate_meta.json.
 
     Devuelve el guion (title/hook/script/sentences/tags) para construir el clip, y
@@ -2262,7 +2333,9 @@ def generate_ai_video(meta: dict, meta_path: Path | None, source: str | Path, tm
     n = len(sentences)
 
     # Narración por oración: duraciones reales, pausas medidas y sin atempo.
-    narration = build_narration(sentences, _resolve_voice(voice), tmp)
+    narration = build_narration(
+        sentences, _voice_for_platform(voice, platform), tmp, cache_root=cache_root
+    )
     warnings.extend(narration.warnings)
     audio = narration.audio
     if audio and narration.total > 0.5:
