@@ -19,7 +19,6 @@ from app.audio import (
     keep_ranges,
     parse_silences,
     removed_seconds,
-    select_expression,
 )
 from app.media import cut_clip, probe_duration
 
@@ -56,11 +55,6 @@ def test_keep_ranges_sin_silencios_devuelve_el_tramo_completo() -> None:
 def test_keep_ranges_ignora_silencios_fuera_del_tramo() -> None:
     ranges = keep_ranges(10.0, 20.0, [(0.0, 5.0), (22.0, 30.0)])
     assert ranges == [(10.0, 20.0)]
-
-
-def test_select_expression_usa_tiempos_relativos_al_corte() -> None:
-    expr = select_expression([(10.0, 13.0), (17.0, 22.0)], offset=10.0)
-    assert expr == "between(t\\,0.000\\,3.000)+between(t\\,7.000\\,12.000)"
 
 
 def test_removed_seconds_suma_el_hueco() -> None:

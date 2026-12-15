@@ -46,6 +46,13 @@ la API; un job puede publicarse en una cuenta concreta identificada por ID.
 del material; los clips exportados no tienen silencios > 2 s; la miniatura no
 contiene elementos de otra temática; el rerender reutiliza el TTS cacheado.
 
+**Nota de compatibilidad**: el recorte de silencios se materializa con
+`trim`/`atrim` + `concat`, no con `select`/`aselect`. En ffmpeg 8.0.x el
+filtro `aselect` quedó como no-op al migrar al API `activate` (bug upstream
+corregido en el commit `7411e902`), lo que dejaba el audio sin recortar y
+desincronizado del video. `media.cut_clip` verifica además la sincronía A/V
+del resultado y, si no cuadra, rehace el corte de forma lineal.
+
 ## 4. Fase 2 — Agentes, conocimiento y memoria
 
 **Objetivo**: que el pipeline sea componible y que el conocimiento se acumule.

@@ -8,8 +8,8 @@ desincronizar):
 
 1. `detect_silences`: pasa `silencedetect` de ffmpeg sobre el tramo del clip.
 2. `keep_ranges`: convierte los silencios en los tramos a conservar.
-3. `select_expression`: expresión `select`/`aselect` de ffmpeg que recorta
-   exactamente esos tramos.
+
+El recorte se materializa en `media.cut_clip` con `trim`/`atrim` + `concat`.
 """
 
 from __future__ import annotations
@@ -110,21 +110,6 @@ def keep_ranges(
         ranges.append((cursor, end))
     ranges = [(a, b) for a, b in ranges if b - a > _MIN_KEEP]
     return ranges or [(start, end)]
-
-
-def select_expression(ranges: list[tuple[float, float]], offset: float = 0.0) -> str:
-    """Expresión `select` de ffmpeg que deja solo los tramos indicados.
-
-    Los tiempos se expresan relativos al corte (`offset`), porque con `-ss`
-    antes de `-i` el stream filtrado empieza en 0. Las comas van escapadas
-    porque el parser de filtros las usa como separador.
-    """
-    parts = []
-    for start, end in ranges:
-        a = max(0.0, start - offset)
-        b = max(0.0, end - offset)
-        parts.append(f"between(t\\,{a:.3f}\\,{b:.3f})")
-    return "+".join(parts)
 
 
 def removed_seconds(start: float, end: float, silences: list[tuple[float, float]]) -> float:
