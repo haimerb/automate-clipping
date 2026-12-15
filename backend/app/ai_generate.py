@@ -939,7 +939,10 @@ def _voice_for_platform(voice: str | None, platform: str | None = None) -> str:
     if voice:
         return _resolve_voice(voice)
     if platform:
-        env_key = "EDGETAPE_VOICE_" + str(platform).strip().lower().replace("-", "_")
+        # La clave va en mayúsculas: en Linux las variables de entorno
+        # distinguen mayúsculas (en Windows no) y el perfil debe funcionar en
+        # ambos sistemas.
+        env_key = "EDGETAPE_VOICE_" + str(platform).strip().upper().replace("-", "_")
         configured = os.environ.get(env_key, "").strip()
         if configured:
             return _resolve_voice(configured)
