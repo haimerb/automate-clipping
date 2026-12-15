@@ -144,7 +144,7 @@ class TestExportReuseRespectsPlatform:
         _add_clip(store, duration=360.0)
         cuts: list[dict] = []
 
-        def _fake_cut(source, start, end, out, mode, caption=None):
+        def _fake_cut(source, start, end, out, mode, caption=None, **kwargs):
             cuts.append({"start": start, "end": end, "mode": mode})
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(b"\x00" * 1024)
@@ -171,7 +171,7 @@ class TestExportReuseRespectsPlatform:
         _add_clip(store, duration=45.0)
         calls: list[float] = []
 
-        def _fake_cut(source, start, end, out, mode, caption=None):
+        def _fake_cut(source, start, end, out, mode, caption=None, **kwargs):
             calls.append(end)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(b"\x00" * 1024)

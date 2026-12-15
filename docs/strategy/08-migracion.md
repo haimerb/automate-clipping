@@ -30,8 +30,8 @@ la API; un job puede publicarse en una cuenta concreta identificada por ID.
 
 | # | Trabajo | Ficheros | Impacto esperado |
 |---|---|---|---|
-| 1 | VAD en transcripción (`vad_filter=True`) + `silencedetect` para detectar pausas | `transcriber.py`, nuevo `audio.py` | Cortes con verdad de audio |
-| 2 | Export que **elimina silencios internos** y opcionalmente fillers | `media.py` | Clips compactos |
+| 1 | VAD en transcripción (`vad_filter=True`) + `silencedetect` para detectar pausas | `transcriber.py`, nuevo `audio.py` | Cortes con verdad de audio — **hecho** |
+| 2 | Export que **elimina silencios internos** y opcionalmente fillers | `media.py` | Clips compactos — **hecho** (fillers quedan fuera de este PR) |
 | 3 | Selector LLM **por lotes** con índice global + fallback por lote | `llm_scorer.py` | Cobertura de toda la grabación |
 | 4 | TTS: caché por hash + SSML + perfil de voz por canal | `narration.py`, `ai_generate.py` | Consistencia y coste |
 | 5 | Storyboard explícito (plano, encuadre, duración, query, recurso) | `ai_generate.py` → `domain/storyboard.py` | Control y editabilidad |
@@ -45,6 +45,13 @@ la API; un job puede publicarse en una cuenta concreta identificada por ID.
 **Criterios de salida**: un video de 1 hora produce clips de toda la duración
 del material; los clips exportados no tienen silencios > 2 s; la miniatura no
 contiene elementos de otra temática; el rerender reutiliza el TTS cacheado.
+
+**Nota de compatibilidad**: el recorte de silencios se materializa con
+`trim`/`atrim` + `concat`, no con `select`/`aselect`. En ffmpeg 8.0.x el
+filtro `aselect` quedó como no-op al migrar al API `activate` (bug upstream
+corregido en el commit `7411e902`), lo que dejaba el audio sin recortar y
+desincronizado del video. `media.cut_clip` verifica además la sincronía A/V
+del resultado y, si no cuadra, rehace el corte de forma lineal.
 
 ## 4. Fase 2 — Agentes, conocimiento y memoria
 

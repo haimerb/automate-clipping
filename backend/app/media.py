@@ -85,6 +85,116 @@ def probe_duration(path: str | Path) -> float:
         raise RuntimeError("ffprobe returned no duration")
 
 
+def probe_stream_durations(path: str | Path) -> dict[str, float]:
+    """Duración de cada pista (`video`, `audio`) de un archivo."""
+    cmd = [
+        FFPROBE, "-v", "error",
+        "-show_entries", "stream=codec_type,duration",
+        "-of", "json",
+        str(path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            return {}
+        streams = json.loads(result.stdout).get("streams", [])
+    except Exception:  # noqa: BLE001
+        return {}
+    durations: dict[str, float] = {}
+    for stream in streams:
+        codec_type = stream.get("codec_type")
+        value = stream.get("duration")
+        if not codec_type or value in (None, "N/A"):
+            continue
+        try:
+            durations[codec_type] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return durations
+
+
+def has_audio_stream(path: str | Path) -> bool:
+    """Si el archivo tiene pista de audio."""
+    cmd = [
+        FFPROBE, "-v", "error",
+        "-select_streams", "a:0",
+        "-show_entries", "stream=index",
+        "-of", "json",
+        str(path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            return False
+        return bool(json.loads(result.stdout).get("streams"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _vertical_body(mode: str) -> str:
+    """Cuerpo del filtro vertical (sin la etiqueta de salida)."""
+    if mode == "vertical_blur":
+        return (
+            "split[vb][vf];"
+            "[vb]scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920,boxblur=20:2[bg];"
+            "[vf]scale=1080:1920:force_original_aspect_ratio=decrease[fg];"
+            "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1"
+        )
+    if mode == "vertical_crop":
+        return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1"
+    return ""
+
+
+def _concat_graph(
+    ranges: list[tuple[float, float]],
+    offset: float,
+    body: str,
+    over: str,
+    has_audio: bool,
+) -> str:
+    """Grafo de ffmpeg que concatena los tramos con voz.
+
+    Se usa `trim`/`atrim` + `concat` en vez de `select`/`aselect` a propósito:
+    en ffmpeg 8.0.x el filtro `aselect` quedó como no-op al migrar al API
+    `activate` (bug upstream corregido en 7411e902), lo que dejaba el audio
+    sin recortar y desincronizado del video.
+    """
+    parts: list[str] = []
+    n = len(ranges)
+    for i, (start, end) in enumerate(ranges):
+        s = max(0.0, start - offset)
+        e = max(0.0, end - offset)
+        parts.append(
+            f"[0:v]setpts=PTS-STARTPTS,trim=start={s:.3f}:end={e:.3f},"
+            f"setpts=PTS-STARTPTS[v{i}]"
+        )
+        if has_audio:
+            parts.append(
+                f"[0:a]asetpts=PTS-STARTPTS,atrim=start={s:.3f}:end={e:.3f},"
+                f"asetpts=PTS-STARTPTS[a{i}]"
+            )
+    if has_audio:
+        labels = "".join(f"[v{i}][a{i}]" for i in range(n))
+        parts.append(f"{labels}concat=n={n}:v=1:a=1[vc][ac]")
+    else:
+        labels = "".join(f"[v{i}]" for i in range(n))
+        parts.append(f"{labels}concat=n={n}:v=1:a=0[vc]")
+
+    if body:
+        chain = body
+        if over:
+            chain = f"{chain},{over}"
+    else:
+        chain = "format=yuv420p" if over else "null"
+        if over:
+            chain = f"{chain},{over}"
+    parts.append(f"[vc]{chain}[vout]")
+    if has_audio:
+        parts.append("[ac]anull[aout]")
+    return ";".join(parts)
+
+
 def cut_clip(
     src: str | Path,
     start: float,
@@ -92,6 +202,9 @@ def cut_clip(
     out: str | Path,
     mode: str = "vertical_blur",
     caption: str | None = None,
+    remove_silence: bool = False,
+    silence_threshold_db: float = -30.0,
+    min_silence: float = 1.5,
 ) -> None:
     """Corta un clip. `mode` controla el formato de salida:
     - "vertical_blur": 1080x1920 (9:16) con fondo borroso, contenido completo.
@@ -101,42 +214,101 @@ def cut_clip(
     Si `caption` se pasa y `EDGETAPE_BURN_SUBTITLES=1` está activo, se quema la
     línea del clip como subtítulo estilo viral (blanco con borde azul EDGE y
     trazo amarillo MARK), reutilizando la fuente cross-platform de miniaturas.
+
+    Con `remove_silence` se detectan los huecos de silencio del tramo y se
+    recortan: el video y el audio se cortan con la misma lista de tramos y se
+    concatenan, así que no se desincronizan. Si ffmpeg no puede aplicar los
+    filtros, el clip se vuelve a cortar de forma lineal (el export nunca
+    falla por esto).
     """
     import os
     burn = os.environ.get("EDGETAPE_BURN_SUBTITLES") == "1"
-    cmd = [
-        FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-        "-ss", f"{start:.3f}",
-        "-i", str(src),
-        "-t", f"{max(0.1, end - start):.3f}",
-        "-c:v", "libx264", "-preset", "veryfast",
-        "-c:a", "aac",
-        "-movflags", "+faststart",
-    ]
-    if mode == "vertical_blur":
-        vf = (
-            "split[a][b];"
-            "[a]scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,boxblur=20:2[bg];"
-            "[b]scale=1080:1920:force_original_aspect_ratio=decrease[fg];"
-            "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1"
-        )
-    elif mode == "vertical_crop":
-        vf = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1"
+    body = _vertical_body(mode)
+    over = _caption_filter(_emoji_strip(str(caption))) if (burn and caption) else ""
+
+    ranges = [(start, end)]
+    if remove_silence:
+        try:
+            from .audio import detect_silences, keep_ranges
+
+            silences = detect_silences(
+                src, start, end, threshold_db=silence_threshold_db, min_duration=min_silence
+            )
+            ranges = keep_ranges(start, end, silences)
+        except Exception:  # noqa: BLE001 — el recorte lineal siempre funciona
+            ranges = [(start, end)]
+
+    if len(ranges) > 1:
+        audio = has_audio_stream(src)
+        graph = _concat_graph(ranges, offset=start, body=body, over=over, has_audio=audio)
+        cmd = [
+            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+            "-ss", f"{start:.3f}",
+            "-i", str(src),
+            "-filter_complex", graph,
+            "-map", "[vout]",
+            "-c:v", "libx264", "-preset", "veryfast",
+            "-movflags", "+faststart",
+        ]
+        if audio:
+            cmd += ["-map", "[aout]", "-c:a", "aac"]
+        cmd += [str(out)]
     else:
-        vf = ""
-    if burn and caption:
-        over = _caption_filter(_emoji_strip(str(caption)))
+        cmd = [
+            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+            "-ss", f"{start:.3f}",
+            "-i", str(src),
+            "-t", f"{max(0.1, end - start):.3f}",
+            "-c:v", "libx264", "-preset", "veryfast",
+            "-c:a", "aac",
+            "-movflags", "+faststart",
+        ]
+        vf = body
+        if over:
+            vf = f"{vf},{over}" if vf else f"format=yuv420p,{over}"
         if vf:
-            vf = f"{vf},{over}"
-        else:
-            vf = f"format=yuv420p,{over}"
-    if vf:
-        cmd += ["-vf", vf]
-    cmd += [str(out)]
+            cmd += ["-vf", vf]
+        cmd += [str(out)]
+
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
+        if len(ranges) > 1:
+            # Fallback: corte lineal sin filtros de silencio.
+            cut_clip(
+                src, start, end, out, mode=mode, caption=caption,
+                remove_silence=False,
+            )
+            return
         raise RuntimeError(f"ffmpeg cut failed: {result.stderr.strip()}")
+
+    if len(ranges) > 1 and not _sync_ok(out, ranges):
+        # El recorte no quedó sincronizado (alguna versión de ffmpeg aparta el
+        # audio): se rehace el corte lineal, que siempre mantiene A/V aligned.
+        cut_clip(
+            src, start, end, out, mode=mode, caption=caption,
+            remove_silence=False,
+        )
+
+
+def _sync_ok(path: str | Path, ranges: list[tuple[float, float]], tolerance: float = 0.5) -> bool:
+    """Si el clip exportado mantiene audio y video sincronizados.
+
+    Se compara la duración esperada (suma de los tramos con voz) con la del
+    video y con la del audio: si difieren más que la tolerancia, el recorte se
+    considera inválido y hay que rehacerlo de forma lineal.
+    """
+    durations = probe_stream_durations(path)
+    video = durations.get("video")
+    audio = durations.get("audio")
+    if video is None:
+        return False
+    expected = sum(max(0.0, b - a) for a, b in ranges)
+    if abs(video - expected) > max(1.0, tolerance):
+        return False
+    if audio is None:
+        return True
+    return abs(video - audio) <= tolerance
+
 
 
 def _caption_filter(text: str, width: int = 1080, height: int = 1920) -> str:
