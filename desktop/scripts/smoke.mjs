@@ -145,6 +145,42 @@ async function waitForJob(base, jobId, token, timeoutMs = 240_000) {
   fail("el job no terminó dentro del tiempo esperado");
 }
 
+/** Sube el video de prueba y espera a que el job termine. */
+async function runJob(base, token, ffmpeg, workDir, attempt) {
+  const video = path.join(workDir, `prueba-${attempt}.mp4`);
+  makeTestVideo(ffmpeg, video);
+  const bytes = fs.statSync(video).size;
+  if (bytes < 1000) fail("el video de prueba no se generó");
+  log(`video de prueba generado con ${ffmpeg} (${Math.round(bytes / 1024)} KB)`);
+
+  const form = new FormData();
+  form.append("file", new Blob([fs.readFileSync(video)], { type: "video/mp4" }), `prueba-${attempt}.mp4`);
+  const created = await api(base, "/api/jobs", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  if (created.status !== 202) {
+    fail(`la subida falló (${created.status}): ${JSON.stringify(created.body)}`);
+  }
+  const jobId = created.body.id;
+  log("job creado:", jobId);
+
+  const job = await waitForJob(base, jobId, token);
+  if (job.status !== "done") {
+    fail(`el job terminó en ${job.status}: ${job.error || "sin detalle"}`);
+  }
+  log("job listo:", job.status, "| clips:", job.clip_count);
+
+  const clips = await api(base, `/api/jobs/${jobId}/clips`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (clips.status !== 200 || !Array.isArray(clips.body)) {
+    fail(`no se pudieron leer los clips (${clips.status}): ${JSON.stringify(clips.body)}`);
+  }
+  return { jobId, clips: clips.body };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const runtimeDir = path.join(DESKTOP, "build", "runtime");
@@ -202,40 +238,25 @@ async function main() {
     log("usuario registrado:", email);
 
     const ffmpeg = ffmpegBinary(resources, packaged);
-    const video = path.join(workDir, "prueba.mp4");
-    makeTestVideo(ffmpeg, video);
-    const bytes = fs.statSync(video).size;
-    if (bytes < 1000) fail("el video de prueba no se generó");
-    log(`video de prueba generado con ${ffmpeg} (${Math.round(bytes / 1024)} KB)`);
-
-    const form = new FormData();
-    form.append("file", new Blob([fs.readFileSync(video)], { type: "video/mp4" }), "prueba.mp4");
-    const created = await api(base, "/api/jobs", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
-    if (created.status !== 202) {
-      fail(`la subida falló (${created.status}): ${JSON.stringify(created.body)}`);
+    // La transcripción mock es determinista según la ruta del archivo: cada
+    // intento usa otro nombre y, por lo tanto, otro guion. Se reintenta
+    // porque el score heurístico a veces no encuentra un clip publicable.
+    let jobId = null;
+    let clips = [];
+    for (let attempt = 1; attempt <= 4 && clips.length === 0; attempt += 1) {
+      const result = await runJob(base, token, ffmpeg, workDir, attempt);
+      jobId = result.jobId;
+      clips = result.clips;
+      if (clips.length === 0) {
+        log(`intento ${attempt}: el heurístico no encontró clips; se reintenta`);
+      }
     }
-    const jobId = created.body.id;
-    log("job creado:", jobId);
-
-    const job = await waitForJob(base, jobId, token);
-    if (job.status !== "done") {
-      fail(`el job terminó en ${job.status}: ${job.error || "sin detalle"}`);
+    if (clips.length === 0) {
+      fail("ningún intento produjo clips");
     }
-    log("job listo:", job.status, "| clips:", job.clip_count);
+    log("clips:", clips.length);
 
-    const clips = await api(base, `/api/jobs/${jobId}/clips`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (clips.status !== 200 || !Array.isArray(clips.body) || clips.body.length === 0) {
-      fail(`el job no devolvió clips (${clips.status}): ${JSON.stringify(clips.body)}`);
-    }
-    log("clips:", clips.body.length);
-
-    const clipId = clips.body[0].id;
+    const clipId = clips[0].id;
     const exported = await api(base, `/api/jobs/${jobId}/clips/${clipId}/export`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },

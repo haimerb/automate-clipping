@@ -206,6 +206,7 @@ function extractTarGz(archive, destDir) {
     const name = header.toString("utf8", 0, 100).replace(/\0.*$/, "");
     const prefix = header.toString("utf8", 345, 500).replace(/\0.*$/, "");
     const size = parseInt(header.toString("utf8", 124, 136).replace(/\0.*$/, "").trim(), 8) || 0;
+    const mode = parseInt(header.toString("utf8", 100, 108).replace(/\0.*$/, "").trim(), 8) || 0;
     const type = String.fromCharCode(header[156]);
     offset += 512;
     const data = tar.subarray(offset, offset + size);
@@ -224,18 +225,42 @@ function extractTarGz(archive, destDir) {
       fs.mkdirSync(path.join(destDir, fullName), { recursive: true });
       continue;
     }
+    if (type === "2") {
+      // Enlace simbólico: en Linux `bin/python3` apunta a `bin/python3.12`.
+      const link = path.join(destDir, fullName);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      try {
+        fs.symlinkSync(data.toString("utf8").replace(/\0.*$/, ""), link);
+      } catch {
+        // Sin permisos de symlink (Windows): el fallback busca el binario real.
+      }
+      continue;
+    }
     if (type === "0" || type === "\0" || type === "7") {
       const target = path.join(destDir, fullName);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, data);
+      // El bit de ejecución importa en Linux: sin él el binario no arranca.
+      if (mode) {
+        try {
+          fs.chmodSync(target, mode & 0o777);
+        } catch {
+          // En Windows el modo no aplica.
+        }
+      }
     }
   }
 }
 
 function pythonBinary(pythonDir, platform) {
-  return platform === "win32"
-    ? path.join(pythonDir, "python.exe")
-    : path.join(pythonDir, "bin", "python3");
+  if (platform === "win32") {
+    const exe = path.join(pythonDir, "python.exe");
+    return fs.existsSync(exe) ? exe : findFile(pythonDir, "python.exe") || exe;
+  }
+  const preferred = path.join(pythonDir, "bin", "python3");
+  if (fs.existsSync(preferred)) return preferred;
+  // Sin symlinks (o con symlinks rotos) se busca el interprete real.
+  return findFile(pythonDir, "python3.12") || findFile(pythonDir, "python3") || preferred;
 }
 
 async function buildPython(platform, version, outDir) {
@@ -308,9 +333,17 @@ function trimPython(pythonDir, platform) {
     platform === "win32"
       ? path.join(pythonDir, "Lib")
       : path.join(pythonDir, "lib", "python3.12");
-  for (const dir of ["pip", "venv", "test", "lib2to3", "tkinter", "idlelib", "ensurepip"]) {
-    fs.rmSync(path.join(libRoot, dir), { recursive: true, force: true });
-  }
+  const targets = [
+    path.join(libRoot, "pip"),
+    path.join(libRoot, "site-packages", "pip"),
+    path.join(libRoot, "venv"),
+    path.join(libRoot, "test"),
+    path.join(libRoot, "lib2to3"),
+    path.join(libRoot, "tkinter"),
+    path.join(libRoot, "idlelib"),
+    path.join(libRoot, "ensurepip"),
+  ];
+  for (const target of targets) fs.rmSync(target, { recursive: true, force: true });
   fs.rmSync(path.join(pythonDir, "Scripts"), { recursive: true, force: true });
   log("runtime de Python adelgazado");
 }
@@ -367,7 +400,12 @@ async function main() {
   log("runtime listo");
 }
 
-main().catch((err) => {
-  console.error("[runtime] error:", err?.message ?? err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error("[runtime] error:", err?.message ?? err);
+    process.exit(1);
+  });
+}
+
+export { download, extractTarGz, extractZip, findFile, pythonBinary, trimPython };
+

@@ -25,10 +25,15 @@ const HEALTH_TIMEOUT_MS = 90_000;
 
 /** Rutas del runtime empaquetado dentro de un directorio de recursos. */
 function enginePaths(resourcesDir) {
-  const python =
+  const pythonDir = path.join(resourcesDir, "python");
+  const candidates =
     process.platform === "win32"
-      ? path.join(resourcesDir, "python", "python.exe")
-      : path.join(resourcesDir, "python", "bin", "python3");
+      ? [path.join(pythonDir, "python.exe")]
+      : [
+          path.join(pythonDir, "bin", "python3"),
+          path.join(pythonDir, "bin", "python3.12"),
+        ];
+  const python = candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
   return {
     python,
     backendDir: path.join(resourcesDir, "backend"),
