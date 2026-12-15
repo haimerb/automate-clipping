@@ -8,6 +8,8 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
+    "runtime": "node scripts/build-runtime.mjs",
+    "smoke": "node scripts/smoke.mjs",
     "dist": "electron-builder --win",
     "dist:dir": "electron-builder --dir"
   },
