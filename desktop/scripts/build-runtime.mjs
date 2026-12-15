@@ -172,7 +172,9 @@ function findFile(dir, name, depth = 0) {
 /** Extrae un tar (gz/xz) con el `tar` del sistema. */
 function extractTar(archive, destDir, flags) {
   fs.mkdirSync(destDir, { recursive: true });
-  const res = spawnSync("tar", [...flags, "-C", destDir, "-xf", archive], {
+  // El `-f` debe ir pegado al archivo: si no, tar toma el argumento siguiente
+  // ("-C") como un segundo archivo y aborta con "Multiple archive files".
+  const res = spawnSync("tar", [...flags, "-f", archive, "-C", destDir, "--force-local"], {
     stdio: "inherit",
   });
   if (res.status !== 0) {
@@ -361,7 +363,7 @@ async function buildFfmpeg(platform, outDir) {
   } else if (platform === "linux") {
     const archive = path.join(tmp, "ffmpeg.tar.xz");
     await download(FFMPEG_LINUX_URL, archive);
-    extractTar(archive, tmp, ["-xJf"]);
+    extractTar(archive, tmp, ["-xJ"]);
   } else {
     throw new Error(
       "macOS no tiene build estático portable de ffmpeg en este script: instalá ffmpeg con brew y usá el ffmpeg del sistema",
@@ -407,5 +409,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   });
 }
 
-export { download, extractTarGz, extractZip, findFile, pythonBinary, trimPython };
+export {
+  download,
+  extractTar,
+  extractTarGz,
+  extractZip,
+  findFile,
+  pythonBinary,
+  trimPython,
+};
 
