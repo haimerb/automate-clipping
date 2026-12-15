@@ -335,7 +335,9 @@ def test_cleanup_cli_unknown_job(tmp_path: Path, monkeypatch):
 def _args(storage: str, job: str | None = None):
     import argparse
 
-    ns = argparse.Namespace(storage=storage, days=0.0, keep=0, job=job)
+    ns = argparse.Namespace(
+        storage=storage, days=0.0, keep=0, job=job, cache_days=30.0
+    )
     return ns
 
 
