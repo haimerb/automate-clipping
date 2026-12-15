@@ -50,6 +50,8 @@ interface Props {
   resumeJob?: Job | null;
   /** Aviso del job anterior (falló al procesarse). */
   notice?: string | null;
+  /** Canal seleccionado: define el brand kit (colores) de las miniaturas. */
+  channelId?: string | null;
 }
 
 type Source = "file" | "url" | "ai";
@@ -111,7 +113,13 @@ const STATUS_LABEL: Record<string, string> = {
   failed: "Falló",
 };
 
-export default function Upload({ onReady, onOpenJob, resumeJob, notice }: Props) {
+export default function Upload({
+  onReady,
+  onOpenJob,
+  resumeJob,
+  notice,
+  channelId,
+}: Props) {
   const [source, setSource] = useState<Source>("file");
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
@@ -189,9 +197,13 @@ export default function Upload({ onReady, onOpenJob, resumeJob, notice }: Props)
   function startFile(file: File) {
     setUploadPct(0);
     void process(
-      uploadFileWithProgress(file, (uploaded, total) => {
-        setUploadPct(total > 0 ? Math.round((uploaded / total) * 100) : 0);
-      }),
+      uploadFileWithProgress(
+        file,
+        (uploaded, total) => {
+          setUploadPct(total > 0 ? Math.round((uploaded / total) * 100) : 0);
+        },
+        channelId,
+      ),
       file.name,
     ).finally(() => setUploadPct(null));
   }
@@ -207,7 +219,7 @@ export default function Upload({ onReady, onOpenJob, resumeJob, notice }: Props)
     e.preventDefault();
     const trimmed = url.trim();
     if (!trimmed) return;
-    void process(createUrlJob(trimmed), trimmed);
+    void process(createUrlJob(trimmed, channelId), trimmed);
   }
 
   function onGenPlatformChange(value: string) {
@@ -236,6 +248,7 @@ export default function Upload({ onReady, onOpenJob, resumeJob, notice }: Props)
         music,
         auto_publish: autoPublish,
         account_id: autoPublish && accountId ? accountId : undefined,
+        channel_id: channelId,
       });
       const created = await getJob(job_id);
       setJob(created);

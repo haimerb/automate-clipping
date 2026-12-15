@@ -33,6 +33,7 @@ import type { AccountInput, LinkedAccount } from "../api";
 import { EDGE, MARK, MONO, ON_ACCENT, SURFACE } from "../theme";
 import ConfirmDialog from "./ConfirmDialog";
 import Branding from "./Branding";
+import BrandKitEditor from "./BrandKitEditor";
 import { useToast } from "./ToastContext";
 
 const EMPTY: AccountInput = {
@@ -611,7 +612,8 @@ export default function Accounts({
           onCancel={() => setDeleteConfirm(null)}
         />
 
-        <Branding />
+        <Branding channelId={channelId} />
+        <BrandKitEditor channelId={channelId ?? null} />
       </Container>
     </Box>
   );

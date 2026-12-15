@@ -36,7 +36,7 @@ la API; un job puede publicarse en una cuenta concreta identificada por ID.
 | 4 | TTS: caché por hash + SSML + perfil de voz por canal | `narration.py`, `ai_generate.py` | Consistencia y coste — **hecho** (caché por hash + `EDGETAPE_VOICE_<PLATFORM>`; SSML fuera: edge-tts no acepta SSML) |
 | 5 | Storyboard explícito (plano, encuadre, duración, query, recurso) | `ai_generate.py` → `domain/storyboard.py` | Control y editabilidad — **hecho** (nuevo `storyboard.py`: el LLM devuelve plano+encuadre por escena, se persiste `storyboard.json` y hay `GET /api/jobs/{id}/storyboard` + panel en la UI; la edición del storyboard queda pendiente) |
 | 6 | Imágenes: dimensiones al provider + smart crop + dedupe perceptual | `providers/images.py`, `materials.py` | Encuadre correcto |
-| 7 | Miniaturas: plantillas con brand kit (fin del fútbol hardcodeado) | `media.py`, `branding.py` | Miniatura correcta por marca |
+| 7 | Miniaturas: plantillas con brand kit (fin del fútbol hardcodeado) | `media.py`, `branding.py` | Miniatura correcta por marca — **hecho** (nuevo `brand_kit.py`: el canal resuelve marca → kit; el job guarda un snapshot; miniaturas y avatar usan los colores de la marca, el estilo `clean` quita rayos/partículas y el balón de fútbol se sustituye por el logo o la inicial; editor del kit en la UI) |
 | 8 | Publicación manual **encola** en la cola | `main.py`, `publish.py` | Reintentos y cuotas |
 | 9 | `Clip.destinations` con consumidor real (ID de cuenta) | `publish.py`, `models.py` | Multi-destino real |
 | 10 | Sub-títulos SRT/VTT + timings por palabra | `media.py`, `transcriber.py` | Accesibilidad y repurposing |

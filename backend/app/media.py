@@ -7,6 +7,8 @@ import subprocess
 import textwrap
 from pathlib import Path
 
+from .brand_kit import BrandKit
+
 FFPROBE = "ffprobe"
 FFMPEG = "ffmpeg"
 
@@ -411,6 +413,7 @@ def extract_thumbnail_with_overlay(
     height: int = 1920,
     label: str | None = None,
     variant: int = 0,
+    kit: "BrandKit | None" = None,
 ) -> None:
     """Extract thumbnail 9:16 (or custom aspect) with viral-style text overlay.
 
@@ -419,8 +422,11 @@ def extract_thumbnail_with_overlay(
     Usa el gancho del clip en MAYÚSCULAS (sin emojis que ffmpeg no renderiza).
     El texto se envuelve en hasta 2 líneas ajustadas al ancho objetivo.
     `label` fuerza una etiqueta; `variant` rota etiqueta + posición para que
-    las opciones de un mismo clip se vean distintas.
+    las opciones de un mismo clip se vean distintas. `kit` (brand kit) cambia
+    los colores: sin kit se mantiene el aspecto histórico.
     """
+    palette = kit or BrandKit()
+    style = palette.style
     clean = _emoji_strip(str(text))
     snippet = " ".join(clean.upper().split())
     if len(snippet) < 8:
@@ -455,25 +461,44 @@ def extract_thumbnail_with_overlay(
     box_top = int(height * 0.58)
     box_h = int(height * (0.19 if n_lines == 2 else 0.14))
     box_y = box_top + (box_h - n_lines * fontsize - (n_lines - 1) * 10) // 2
+    # El estilo decide cuánto adorno lleva la plantilla:
+    # `clean` = solo el gancho; `bold` = marco y trazos gruesos; `viral` = la de siempre.
+    filters = [
+        f"scale={width}:{height}:force_original_aspect_ratio=increase",
+        f"crop={width}:{height}",
+    ]
+    if style != "clean":
+        filters.append(
+            f"drawbox=x=0:y=0:w={width}:h={int(height*0.10)}:color={palette.accent}:t=fill"
+        )
+        filters.append(
+            f"drawtext=text='{safe_label}':{ff}"
+            f"fontsize={label_size}:fontcolor={palette.primary}:"
+            f"x=(w-text_w)/2:y={label_y}"
+        )
+    filters.append(
+        f"drawbox=x=0:y={box_top}:w={width}:h={box_h}:"
+        f"color={palette.primary}@0.75:t=fill"
+    )
+    filters.append(
+        f"drawtext=text='{payload}':{ff}"
+        f"fontsize={fontsize}:fontcolor={palette.text}:"
+        f"borderw={6 if style == 'bold' else 3}:bordercolor={palette.accent}:"
+        f"x=(w-text_w)/2:y={box_y}:"
+        f"line_spacing=10"
+    )
+    if style == "bold":
+        border = int(width * 0.022)
+        filters.insert(2, f"drawbox=x=0:y=0:w={width}:h={border}:color={palette.accent}:t=fill")
+        filters.insert(
+            3, f"drawbox=x=0:y={height-border}:w={width}:h={border}:color={palette.accent}:t=fill"
+        )
     cmd = [
         FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
         "-ss", f"{max(0.0, at):.3f}",
         "-i", str(src),
         "-frames:v", "1",
-        "-vf",
-        f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-        f"crop={width}:{height},"
-        f"drawbox=x=0:y=0:w={width}:h={int(height*0.10)}:color=#FFC647:t=fill,"
-        f"drawtext=text='{safe_label}':{ff}"
-        f"fontsize={label_size}:fontcolor=#1E3A8A:"
-        f"x=(w-text_w)/2:y={label_y},"
-        f"drawbox=x=0:y={box_top}:w={width}:h={box_h}:"
-        f"color=#1E3A8A@0.75:t=fill,"
-        f"drawtext=text='{payload}':{ff}"
-        f"fontsize={fontsize}:fontcolor=white:"
-        f"borderw=3:bordercolor=#FFC647:"
-        f"x=(w-text_w)/2:y={box_y}:"
-        f"line_spacing=10",
+        "-vf", ",".join(filters),
         "-q:v", "2",
         str(out),
     ]
@@ -541,82 +566,142 @@ def _explosive_lines(text: str, max_chars: int) -> list[str]:
     return lines[:2]
 
 
-def _pent(cx: float, cy: float, r: float, rot: float, draw, color: tuple) -> None:
-    """Dibuja un pentágono relleno (usado para el balón de fútbol)."""
-    import math
-    pts = [(cx + r * math.cos(rot + k * 2.0944), cy + r * math.sin(rot + k * 2.0944)) for k in range(5)]
-    draw.polygon(pts, fill=color)
+def _hex_to_rgb(color: str) -> tuple[int, int, int]:
+    raw = str(color or "").strip().lstrip("#")
+    if len(raw) == 3:
+        raw = "".join(ch * 2 for ch in raw)
+    if len(raw) != 6:
+        raw = "1E3A8A"
+    try:
+        return tuple(int(raw[i: i + 2], 16) for i in (0, 2, 4))  # type: ignore[return-value]
+    except ValueError:
+        return (30, 58, 138)
+
+
+def _brand_badge(
+    overlay: "Image.Image",
+    kit: "BrandKit",
+    position: tuple[int, int],
+    radius: int,
+) -> None:
+    """La insignia de la marca: su logo o, si no hay, un disco con la inicial.
+
+    Antes era siempre un balón de fútbol: cualquier marca que no fuera de
+    fútbol recibía material de otra temática.
+    """
+    cx, cy = position
+    if kit.logo:
+        try:
+            from PIL import Image, ImageDraw
+
+            logo = Image.open(kit.logo).convert("RGBA")
+            size = radius * 2
+            logo = logo.resize((size, size), Image.LANCZOS)
+            mask = Image.new("L", (size, size), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+            overlay.paste(logo, (cx - radius, cy - radius), mask)
+            return
+        except Exception:  # noqa: BLE001 — logo roto: se cae al disco con la inicial
+            pass
+
+    from PIL import ImageDraw
+
+    d = ImageDraw.Draw(overlay)
+    accent = _hex_to_rgb(kit.accent)
+    d.ellipse(
+        [cx - radius, cy - radius, cx + radius, cy + radius],
+        fill=accent + (255,),
+        outline=(24, 24, 24),
+        width=max(3, int(radius * 0.05)),
+    )
+    initial = (kit.tagline or "").strip()[:1].upper() or (kit.accent or "#")[-1]
+    try:
+        from PIL import ImageFont
+
+        fnt = ImageFont.truetype(_find_font(), int(radius * 1.1))
+        w = d.textlength(initial, font=fnt)
+        d.text(
+            (cx - w / 2, cy - radius * 0.62),
+            initial,
+            font=fnt,
+            fill=_hex_to_rgb(kit.primary) + (255,),
+        )
+    except Exception:  # noqa: BLE001 — sin fuente: la insignia queda sin inicial
+        pass
 
 
 def _shorts_overlay(
-    base: "Image.Image", text: str, variant: int, size: tuple[int, int]
+    base: "Image.Image", text: str, variant: int, size: tuple[int, int],
+    kit: "BrandKit | None" = None,
 ) -> "Image.Image":
     """Overlay estilo explosivo viral para 1080x1920: rayos de luz verde/amarilla,
-    partículas, balón de fútbol con estela, rayo ⚡ y texto gigante con trazo negro.
+    partículas, insignia de la marca, rayo ⚡ y texto gigante con trazo negro.
     Todo se dibuja con Pillow (los emojis no se renderizan con drawtext de ffmpeg).
+
+    El brand kit manda en los colores y en el estilo: `clean` deja la escena
+    limpia (sin rayos ni partículas) y usa la paleta de la marca.
     """
     from PIL import Image, ImageDraw, ImageFont
 
+    palette = kit or BrandKit()
     W, H = size
     rng = random.Random(variant * 97 + len(text))
 
-    GREEN = (0, 255, 136)
-    YELLOW = (255, 214, 51)
-    WHITE = (255, 255, 255)
+    GREEN = _hex_to_rgb(palette.accent)
+    YELLOW = _hex_to_rgb(palette.primary)
+    WHITE = _hex_to_rgb(palette.text)
+    style = palette.style
+    clean = style == "clean"
+    bold = style == "bold"
 
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(overlay)
 
     # ── Rayos de luz desde las esquinas superiores e inferior derecha ──
-    foci = [(0, 0), (W, 0), (W, H)]
-    for fx, fy in foci:
-        base_angle = 0.0 if fy == 0 else 1.5708
-        for i in range(4):
-            color = GREEN if i % 2 == 0 else YELLOW
-            alpha = rng.randint(38, 70)
-            spread = rng.uniform(0.10, 0.24)
-            angle = base_angle + rng.uniform(-spread, spread)
-            import math
-            length = int(max(W, H) * rng.uniform(0.55, 1.05))
-            tip = (fx - math.cos(angle) * length, fy - math.sin(angle) * length)
-            perp = angle + 1.5708
-            half = int(W * rng.uniform(0.012, 0.035))
-            p1 = (fx - math.cos(perp) * half, fy - math.sin(perp) * half)
-            p2 = (fx + math.cos(perp) * half, fy + math.sin(perp) * half)
-            d.polygon([(fx, fy), p1, tip, p2], fill=color + (alpha,))
+    if not clean:
+        foci = [(0, 0), (W, 0), (W, H)]
+        for fx, fy in foci:
+            base_angle = 0.0 if fy == 0 else 1.5708
+            for i in range(4):
+                color = GREEN if i % 2 == 0 else YELLOW
+                alpha = rng.randint(38, 70)
+                spread = rng.uniform(0.10, 0.24)
+                angle = base_angle + rng.uniform(-spread, spread)
+                import math
+                length = int(max(W, H) * rng.uniform(0.55, 1.05))
+                tip = (fx - math.cos(angle) * length, fy - math.sin(angle) * length)
+                perp = angle + 1.5708
+                half = int(W * rng.uniform(0.012, 0.035))
+                p1 = (fx - math.cos(perp) * half, fy - math.sin(perp) * half)
+                p2 = (fx + math.cos(perp) * half, fy + math.sin(perp) * half)
+                d.polygon([(fx, fy), p1, tip, p2], fill=color + (alpha,))
 
-    # ── Partículas y chispas ──
-    for _ in range(70):
-        x = rng.randrange(W)
-        y = rng.randrange(H)
-        r = rng.uniform(1.5, 4.5)
-        color = rng.choice([WHITE, YELLOW, GREEN, WHITE])
-        alpha = rng.randint(120, 235)
-        d.ellipse([x - r, y - r, x + r, y + r], fill=color + (alpha,))
-    for _ in range(14):
-        cx = rng.randrange(W)
-        cy = rng.randrange(H)
-        arm = rng.uniform(4, 9)
-        d.line([(cx - arm, cy), (cx + arm, cy)], fill=YELLOW + (200,), width=2)
-        d.line([(cx, cy - arm), (cx, cy + arm)], fill=YELLOW + (200,), width=2)
+        # ── Partículas y chispas ──
+        for _ in range(70):
+            x = rng.randrange(W)
+            y = rng.randrange(H)
+            r = rng.uniform(1.5, 4.5)
+            color = rng.choice([WHITE, YELLOW, GREEN, WHITE])
+            alpha = rng.randint(120, 235)
+            d.ellipse([x - r, y - r, x + r, y + r], fill=color + (alpha,))
+        for _ in range(14):
+            cx = rng.randrange(W)
+            cy = rng.randrange(H)
+            arm = rng.uniform(4, 9)
+            d.line([(cx - arm, cy), (cx + arm, cy)], fill=YELLOW + (200,), width=2)
+            d.line([(cx, cy - arm), (cx, cy + arm)], fill=YELLOW + (200,), width=2)
 
-    # ── Balón de fútbol con estela de movimiento ──
+    # ── Insignia de la marca (antes: un balón de fútbol) ──
     bx = int(W * rng.uniform(0.62, 0.80))
     by = int(H * rng.uniform(0.64, 0.74))
-    ball_r = int(W * rng.uniform(0.055, 0.075))
+    badge_r = int(W * rng.uniform(0.055, 0.075))
     for k in range(6):
-        x0 = bx - int(ball_r * (1.4 + k * 1.1))
-        x1 = bx + ball_r + int(ball_r * 0.6)
-        y1 = by - int(ball_r * (0.5 + k * 0.28))
-        y2 = by + int(ball_r * (0.5 + k * 0.28))
+        x0 = bx - int(badge_r * (1.4 + k * 1.1))
+        x1 = bx + badge_r + int(badge_r * 0.6)
+        y1 = by - int(badge_r * (0.5 + k * 0.28))
+        y2 = by + int(badge_r * (0.5 + k * 0.28))
         d.line([(x0, y1), (x1, y2)], fill=YELLOW + (120,), width=int(W * 0.004) + 1)
-    d.ellipse([bx - ball_r, by - ball_r, bx + ball_r, by + ball_r],
-              fill=WHITE, outline=(24, 24, 24), width=max(3, int(W * 0.003)))
-    ring = [(0.0, -0.70), (0.67, -0.22), (0.41, 0.55), (-0.41, 0.55), (-0.67, -0.22)]
-    _pent(bx, by, ball_r * 0.26, 1.5708, d, (30, 30, 30))
-    for i, (ux, uy) in enumerate(ring):
-        _pent(bx + ux * ball_r * 0.78, by + uy * ball_r * 0.78,
-              ball_r * (0.20 + (i % 2) * 0.05), 1.5708 + i * 1.2566, d, (30, 30, 30))
+    _brand_badge(overlay, palette, (bx, by), badge_r)
 
     # ── Rayo ⚡ (polígono amarillo; Pillow no depende de glifos de emoji) ──
     lx = int(W * 0.17)
@@ -665,7 +750,7 @@ def _shorts_overlay(
             fontsize = 40
     line_h = int(fontsize * 1.18)
     y = int(H * 0.70)
-    stroke = max(3, int(fontsize * 0.09))
+    stroke = max(3, int(fontsize * (0.16 if bold else 0.09)))
     for line in lines:
         # resaltado marcador (línea amarilla detrás del texto)
         w = d.textlength(line, font=fnt)
@@ -678,6 +763,12 @@ def _shorts_overlay(
         d.text(((W - w) / 2, y), line, font=fnt, fill=WHITE,
                stroke_width=stroke, stroke_fill=(0, 0, 0))
         y += line_h
+
+    if bold:
+        # marco sólido de la marca: el estilo "contundido" va de bordes duros
+        frame = max(6, int(W * 0.025))
+        d.rectangle([0, 0, W - 1, H - 1], outline=YELLOW + (255,), width=frame)
+
     return overlay
 
 
@@ -689,14 +780,16 @@ def extract_viral_shorts_thumbnail(
     variant: int = 0,
     width: int = 1080,
     height: int = 1920,
+    kit: "BrandKit | None" = None,
 ) -> None:
     """Miniatura explosiva 1080x1920 (Shorts): frame saturado + overlay viral.
 
     ffmpeg extrae el frame recortado 9:16 con `eq=saturation=1.7` y Pillow
-    compone rayos de luz, partículas, balón, rayo ⚡ y el gancho en MAYÚSCULAS
-    (máx 3 palabras) con trazo negro. `variant` rota la semilla para que las
-    opciones de un mismo clip se distingan. Si Pillow no está disponible, cae
-    al overlay dorado clásico.
+    compone rayos de luz, partículas, la insignia de la marca, rayo ⚡ y el
+    gancho en MAYÚSCULAS (máx 3 palabras) con trazo negro. `variant` rota la
+    semilla para que las opciones de un mismo clip se distingan. `kit` aplica
+    la paleta y el estilo de la marca. Si Pillow no está disponible, cae al
+    overlay dorado clásico.
     """
     import os
     import tempfile
@@ -723,12 +816,12 @@ def extract_viral_shorts_thumbnail(
             if result.returncode != 0 or not Path(base_tmp).exists():
                 raise RuntimeError(f"ffmpeg frame failed: {result.stderr.strip()}")
             base = Image.open(base_tmp).convert("RGB").resize((W, H), Image.LANCZOS)
-            overlay = _shorts_overlay(base, words, variant, (W, H))
+            overlay = _shorts_overlay(base, words, variant, (W, H), kit)
             out_img = Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
             out_img.save(out, "JPEG", quality=88)
     except Exception:  # noqa: BLE001 — fallback al overlay dorado clásico
         extract_thumbnail_with_overlay(
-            src, at, out, text, width=W, height=H, variant=variant
+            src, at, out, text, width=W, height=H, variant=variant, kit=kit
         )
 
 
@@ -736,6 +829,7 @@ def extract_multiple_thumbnails(
     src: str | Path, start: float, end: float, out_dir: str | Path,
     clip_id: str, count: int = 5, width: int = 360,
     text: str = "", variant: int = 0,
+    kit: "BrandKit | None" = None,
 ) -> list[str]:
     """Extract `count` thumbnail frames evenly spaced across the clip.
 
@@ -755,7 +849,9 @@ def extract_multiple_thumbnails(
         fname = f"{clip_id}_thumb_0.jpg"
         if text:
             # thumb único: estilo explosivo Shorts (1080x1920)
-            extract_viral_shorts_thumbnail(src, start, out_dir / fname, text, variant=variant)
+            extract_viral_shorts_thumbnail(
+                src, start, out_dir / fname, text, variant=variant, kit=kit
+            )
         else:
             extract_thumbnail(src, start, out_dir / fname, width)
         return [fname]
@@ -770,13 +866,13 @@ def extract_multiple_thumbnails(
                 if i < count - 1:
                     # opciones por defecto: estilo explosivo Shorts a resolución completa
                     extract_viral_shorts_thumbnail(
-                        src, t, out_dir / fname, text, variant=variant + i,
+                        src, t, out_dir / fname, text, variant=variant + i, kit=kit,
                     )
                 else:
                     # última opción: miniatura viral dorada clásica
                     extract_thumbnail_with_overlay(
                         src, t, out_dir / fname, text, width=width,
-                        height=_aspect_height(width), variant=variant + i,
+                        height=_aspect_height(width), variant=variant + i, kit=kit,
                     )
             else:
                 extract_thumbnail(src, t, out_dir / fname, width)

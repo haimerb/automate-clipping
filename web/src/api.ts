@@ -19,6 +19,8 @@ export interface Job {
   /** Plataforma para la que se creó el job: manda en el export (orientación
    *  y duración máxima). No confundir con auto_publish_platform. */
   platform: string;
+  /** Snapshot del brand kit con el que se creó el job. */
+  brand_kit: Record<string, unknown>;
   created_at: string;
 }
 
@@ -242,6 +244,8 @@ export interface BrandingInput {
   channel_name: string;
   tagline: string;
   background_url?: string | null;
+  /** Canal del work context: define el brand kit (colores) de la marca. */
+  channel_id?: string | null;
 }
 
 const TOKEN_KEY = "edgetape_token";
@@ -381,6 +385,17 @@ export function createBrand(workspaceId: string, name: string): Promise<Brand> {
   });
 }
 
+export function updateBrand(
+  brandId: string,
+  input: { name: string; brand_kit?: Record<string, unknown> },
+): Promise<Brand> {
+  return request<Brand>(`/api/v1/brands/${brandId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
 export function listChannels(workspaceId: string): Promise<Channel[]> {
   return request<Channel[]>(`/api/v1/workspaces/${workspaceId}/channels`);
 }
@@ -429,15 +444,17 @@ export function brandingAvatarUrl(): string {
 
 // ── jobs / clips ───────────────────────────────────
 
-export function uploadFile(file: File): Promise<Job> {
+export function uploadFile(file: File, channelId?: string | null): Promise<Job> {
   const form = new FormData();
   form.append("file", file);
+  if (channelId) form.append("channel_id", channelId);
   return request<Job>("/api/jobs", { method: "POST", body: form });
 }
 
 export function uploadFileWithProgress(
   file: File,
   onProgress: (uploaded: number, total: number) => void,
+  channelId?: string | null,
 ): Promise<Job> {
   return new Promise<Job>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -476,23 +493,24 @@ export function uploadFileWithProgress(
 
     const form = new FormData();
     form.append("file", file);
+    if (channelId) form.append("channel_id", channelId);
     xhr.send(form);
   });
 }
 
-export function createYoutubeJob(url: string): Promise<Job> {
+export function createYoutubeJob(url: string, channelId?: string | null): Promise<Job> {
   return request<Job>("/api/jobs/youtube", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify({ url, channel_id: channelId ?? null }),
   });
 }
 
-export function createUrlJob(url: string): Promise<Job> {
+export function createUrlJob(url: string, channelId?: string | null): Promise<Job> {
   return request<Job>("/api/jobs/url", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify({ url, channel_id: channelId ?? null }),
   });
 }
 
@@ -505,6 +523,8 @@ export interface GenerateInput {
   music: string;
   auto_publish: boolean;
   account_id?: string;
+  /** Canal del work context: define el brand kit del job (miniaturas). */
+  channel_id?: string | null;
 }
 
 export function generateVideo(input: GenerateInput): Promise<{ job_id: string; status: string }> {
