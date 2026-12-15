@@ -794,6 +794,7 @@ export default function App() {
               onOpenJob={openJob}
               resumeJob={resumeJob}
               notice={jobError}
+              channelId={channelId}
             />
           )}
           {step === "clips" && job && (

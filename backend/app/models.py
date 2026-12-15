@@ -28,6 +28,9 @@ class Job(BaseModel):
     # `generate_meta.json` — invisible para el paso de publicar, que acababa
     #_publicando un video horizontal de 6 min como Short de 60s.
     platform: str = "youtube_shorts"
+    # Snapshot del brand kit con el que se creó el job: las miniaturas deben
+    # verse igual aunque la marca cambie después.
+    brand_kit: dict = {}
     created_at: str
 
 
@@ -276,6 +279,9 @@ class GenerateRequest(BaseModel):
     music: str = "none"
     auto_publish: bool = False
     account_id: str | None = None
+    # Canal del work context: define el brand kit con el que se crean las
+    # miniaturas del job.
+    channel_id: str | None = None
 
 
 class RegenerateRequest(BaseModel):
@@ -317,6 +323,8 @@ class BrandingCreate(BaseModel):
     channel_name: str = "FUTBOL VIRAL EDITS"
     tagline: str = "Resúmenes virales de fútbol"
     background_url: str | None = None
+    """Canal del work context: define el brand kit (colores) de la marca."""
+    channel_id: str | None = None
 
 
 class BrandingInfo(BaseModel):

@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 from .llm_scorer import build_clip_selector, select_clips_safely
 from .media import cut_clip, extract_best_thumbnail, extract_multiple_thumbnails, probe_duration
 from .models import Clip
+from .brand_kit import BrandKit, parse_brand_kit
 from .scorer import TOP_N, _limits_for
 from .storage import JobStore
 from .storyboard import build_from_clips
@@ -114,11 +115,15 @@ def _cleanup_ai_tmp(tmp: Path) -> None:
     logger.info("temporales de render eliminados: %.1f MB", total / 1e6)
 
 
-def _extract_thumbnails(source: Path, clips: list[Clip], exports_dir: Path) -> None:
+def _extract_thumbnails(
+    source: Path, clips: list[Clip], exports_dir: Path,
+    kit: "BrandKit | None" = None,
+) -> None:
     """Extract the best thumbnail frame from each clip based on visual variance.
 
     Se escriben en el subdirectorio `thumbs/` del job (el endpoint `/thumb`
     sirve desde ahí); `exports_dir` solo marca la base del job para derivarlo.
+    `kit` es el brand kit de la marca: sin kit se mantiene el aspecto actual.
     """
     thumbs_dir = exports_dir.parent / "thumbs"
     thumbs_dir.mkdir(parents=True, exist_ok=True)
@@ -132,7 +137,7 @@ def _extract_thumbnails(source: Path, clips: list[Clip], exports_dir: Path) -> N
             hook = " ".join((clip.line or clip.title).split())
             options = extract_multiple_thumbnails(
                 source, clip.start, clip.end, thumbs_dir, clip.id,
-                count=5, text=hook,
+                count=5, text=hook, kit=kit,
             )
             if options:
                 clip.thumbnails = options
@@ -239,7 +244,7 @@ async def run_job(job_id: str, store: JobStore, transcriber, selector=None) -> N
                     clip.export_platform = platform
                 except Exception:
                     logger.warning("export del clip %s falló", clip.id)
-            _extract_thumbnails(source, clips, exports)
+            _extract_thumbnails(source, clips, exports, kit=parse_brand_kit(job.brand_kit))
             store.save_clips(job_id, clips)
 
             # El storyboard del guion generado: una escena por oración.
@@ -315,7 +320,7 @@ async def run_job(job_id: str, store: JobStore, transcriber, selector=None) -> N
             store.save_job(job)
             exports = store.exports_dir(job.id)
             exports.mkdir(parents=True, exist_ok=True)
-            _extract_thumbnails(source, clips, exports)
+            _extract_thumbnails(source, clips, exports, kit=parse_brand_kit(job.brand_kit))
             store.save_clips(job_id, clips)
 
             # Un job de subida no tiene guion: su storyboard se deriva de los
