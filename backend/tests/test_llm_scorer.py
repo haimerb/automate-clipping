@@ -4,13 +4,17 @@ import httpx
 import pytest
 
 from app.llm_scorer import (
+    BATCH_WINDOWS,
+    MAX_WINDOWS,
     HeuristicSelector,
     LLMClipSelector,
     RegistryClipSelector,
     _best_segment,
     _build_prompt,
     _build_windows,
+    _fit_windows,
     _parse_response,
+    _select_batched,
     _to_clips,
     build_clip_selector,
     select_clips_safely,
@@ -168,3 +172,151 @@ def test_build_clip_selector_uses_llm_when_configured(monkeypatch) -> None:
     selector = build_clip_selector()
     assert isinstance(selector, RegistryClipSelector)
     assert selector.registry.providers[0].model == "my-model"
+
+
+def _long_samples(count: int = 30, step: float = 100.0) -> list[dict]:
+    """Segmentos repartidos a lo largo de toda la grabación."""
+    return [
+        _seg(i * step, i * step + 20.0, f"El error principal del tramo {i} fue de launching")
+        for i in range(count)
+    ]
+
+
+def _first_window_of(prompt: str) -> int:
+    """Primer índice global de ventana mentioned en el prompt."""
+    import re
+
+    match = re.search(r"\(W(\d+) a W\d+\)", prompt)
+    assert match, prompt
+    return int(match.group(1))
+
+
+def test_las_ventanas_cubren_toda_la_grabacion() -> None:
+    segments = _long_samples(400)
+    windows = _build_windows(segments)
+    assert len(windows) <= MAX_WINDOWS
+    assert windows[0]["start"] == 0.0
+    assert windows[-1]["end"] == segments[-1]["end"]
+    assert windows[-1]["segs"][-1] is segments[-1]
+
+
+def test_fit_windows_fusiona_sin_perder_cobertura() -> None:
+    segments = _long_samples(30)
+    windows = _build_windows(segments)
+    fitted = _fit_windows(windows, max_windows=8)
+    assert len(fitted) == 8
+    assert fitted[0]["start"] == windows[0]["start"]
+    assert fitted[-1]["end"] == windows[-1]["end"]
+
+
+def test_el_prompt_lleva_la_numeracion_global() -> None:
+    windows = _build_windows(_long_samples(30))
+    prompt = _build_prompt(windows[12:24], 3000.0, 2, offset=12)
+    assert "W13 [" in prompt
+    assert "W24 [" in prompt
+    assert "W12 [" not in prompt
+    assert "W25 [" not in prompt
+
+
+def test_to_clips_interpreta_el_indice_global() -> None:
+    windows = _build_windows(_long_samples(30))
+    batch = windows[12:24]
+    selections = [{
+        "window": 13, "title": "Tramo 13", "quote": "error principal del tramo 12",
+        "reason": "", "score": 80,
+    }]
+    clips = _to_clips(selections, batch, top_n=5, offset=12)
+    assert len(clips) == 1
+    assert clips[0]["start"] == batch[0]["segs"][0]["start"]
+    assert clips[0]["score"] == 0.8
+
+
+def test_select_batched_una_llamada_por_lote() -> None:
+    segments = _long_samples(30)
+    windows = _build_windows(segments)
+    prompts: list[str] = []
+
+    def complete(prompt: str) -> str:
+        prompts.append(prompt)
+        index = _first_window_of(prompt)
+        return (
+            f'[{{"window": {index}, "title": "x", "quote": "error principal", '
+            '"reason": "", "score": 50}]'
+        )
+
+    clips = _select_batched(complete, windows, 3000.0, top_n=3)
+    assert len(prompts) == 3  # 30 ventanas en lotes de 12
+    assert len(clips) >= 1
+    assert all("score" in p for p in prompts)
+
+
+def test_select_batched_cubre_el_final_de_la_grabacion() -> None:
+    segments = _long_samples(30)
+    windows = _build_windows(segments)
+
+    def complete(prompt: str) -> str:
+        index = _first_window_of(prompt)
+        return (
+            f'[{{"window": {index}, "title": "x", "quote": "error principal", '
+            '"reason": "", "score": 50}]'
+        )
+
+    clips = _select_batched(complete, windows, 3000.0, top_n=3)
+    # El último lote es el que cubre el final del material.
+    assert max(c["start"] for c in clips) > 2000.0
+
+
+def test_lote_fallido_cae_al_heuristico_sin_tumbar_el_resto() -> None:
+    segments = _long_samples(30)
+    windows = _build_windows(segments)
+    llamadas = {"n": 0}
+
+    def complete(prompt: str) -> str:
+        llamadas["n"] += 1
+        if llamadas["n"] == 2:
+            raise RuntimeError("provider caído")
+        index = _first_window_of(prompt)
+        return (
+            f'[{{"window": {index}, "title": "x", "quote": "error principal", '
+            '"reason": "", "score": 90}]'
+        )
+
+    clips = _select_batched(complete, windows, 3000.0, top_n=5)
+    assert llamadas["n"] == 3
+    assert clips
+    # El lote fallido aporta clips heurísticos del final de la grabación.
+    assert max(c["start"] for c in clips) > 2000.0
+
+
+def test_el_score_decide_los_clips_finales() -> None:
+    segments = _long_samples(30)
+    windows = _build_windows(segments)
+
+    def complete(prompt: str) -> str:
+        if "W1 a W12" in prompt:
+            return '[{"window": 1, "title": "flojo", "quote": "error principal", "reason": "", "score": 10}]'
+        return '[{"window": 25, "title": "fuerte", "quote": "error principal del tramo 24", "reason": "", "score": 95}]'
+
+    clips = _select_batched(complete, windows, 3000.0, top_n=1)
+    assert len(clips) == 1
+    assert clips[0]["title"] == "fuerte"
+    assert clips[0]["score"] == 0.95
+
+
+def test_llm_selector_una_peticion_por_lote() -> None:
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        requests.append(request.read().decode())
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "[]"}}]},
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    selector = LLMClipSelector(model="m", api_key="k", client=client)
+    selector.select_clips(_long_samples(30), 3000.0, top_n=3)
+    assert len(requests) == 3
+    assert BATCH_WINDOWS == 12
