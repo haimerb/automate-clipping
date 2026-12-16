@@ -79,13 +79,32 @@ function log(...parts) {
   console.log("[runtime]", ...parts);
 }
 
-async function download(url, dest) {
-  log(`descargando ${url}`);
-  const resp = await fetch(url, {
-    headers: { "user-agent": "edgetape-desktop-build" },
-    redirect: "follow",
-  });
-  if (!resp.ok) throw new Error(`descarga fallida (${resp.status}): ${url}`);
+async function download(url, dest, { attempts = 3 } = {}) {
+  // La red falla de vez en cuando ("fetch failed"): se reintenta con espera.
+  let resp;
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      log(`descargando ${url}`);
+      resp = await fetch(url, {
+        headers: { "user-agent": "edgetape-desktop-build" },
+        redirect: "follow",
+      });
+      if (resp.ok) break;
+      const retryable = resp.status === 403 || resp.status === 429 || resp.status >= 500;
+      if (!retryable || attempt === attempts) {
+        throw new Error(`descarga fallida (${resp.status}): ${url}`);
+      }
+      lastError = new Error(`descarga fallida (${resp.status}): ${url}`);
+    } catch (err) {
+      lastError = err;
+      if (attempt === attempts) throw err;
+    }
+    const wait = 2000 * attempt;
+    log(`fallo de red (${lastError?.message || err}); reintento ${attempt}/${attempts - 1} en ${wait} ms`);
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+  if (!resp || !resp.ok) throw lastError || new Error(`descarga fallida: ${url}`);
   const total = Number(resp.headers.get("content-length") || 0);
   let received = 0;
   let lastLog = 0;
