@@ -164,6 +164,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
     init_db()
 
     app = FastAPI(title="ClipForge", version="0.1.0")
+    app.state.store = store
     app.include_router(api_v1_router)
 
     app.add_middleware(
@@ -831,7 +832,9 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
             store.delete_job(job.id)
             raise
         enqueue_job(job.id, str(store.root))
-        return store.get_job(job.id)  # type: ignore[return-value]
+        # Se devuelve el job en memoria: releerlo del disco puede fallar si la
+        # tarea ya está reescribiendo `job.json` (carrera de lectura).
+        return job
 
     @app.post("/api/jobs/youtube", status_code=202, response_model=Job)
     async def create_youtube_job(
@@ -848,7 +851,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         job.brand_kit = _brand_kit_for(db, body.channel_id)
         store.save_job(job)
         enqueue_job(job.id, str(store.root))
-        return store.get_job(job.id)  # type: ignore[return-value]
+        return job
 
     @app.post("/api/jobs/url", status_code=202, response_model=Job)
     async def create_url_job(
@@ -870,7 +873,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         job.brand_kit = _brand_kit_for(db, body.channel_id)
         store.save_job(job)
         enqueue_job(job.id, str(store.root))
-        return store.get_job(job.id)  # type: ignore[return-value]
+        return job
 
     @app.get("/api/jobs", response_model=list[Job])
     def list_jobs(user: User = Depends(get_current_user)) -> list[Job]:
