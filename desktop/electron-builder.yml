@@ -9,6 +9,7 @@ directories:
 files:
   - main.js
   - preload.js
+  - engine.js
   - package.json
 
 # El motor y la UI compilada viajan como recursos: el backend sirve web/dist
