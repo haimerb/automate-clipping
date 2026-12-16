@@ -23,6 +23,16 @@ const path = require("node:path");
 
 const HEALTH_TIMEOUT_MS = 90_000;
 
+/**
+ * Puerto del motor en escritorio.
+ *
+ * Es fijo a propósito: el OAuth de YouTube/TikTok/Meta necesita un
+ * `redirect_uri` estable que se pueda registrar en el panel del proveedor
+ * (`http://127.0.0.1:8765/api/youtube/callback`). Con un puerto aleatorio el
+ * redirect cambiaría en cada arranque y el consentimiento nunca casaría.
+ */
+const DEFAULT_PORT = Number(process.env.EDGETAPE_DESKTOP_PORT || 8765);
+
 /** Rutas del runtime empaquetado dentro de un directorio de recursos. */
 function enginePaths(resourcesDir) {
   const pythonDir = path.join(resourcesDir, "python");
@@ -62,6 +72,26 @@ function freePort() {
   });
 }
 
+/**
+ * Puerto estable para el motor: el fijo si está libre, si no uno aleatorio
+ * (el motor funciona ✗ pero el OAuth no ✗ → se avisa por consola ✓).
+ */
+async function stablePort(fixed = DEFAULT_PORT) {
+  const server = net.createServer();
+  server.unref();
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(fixed, "127.0.0.1", resolve);
+    });
+    await new Promise((resolve) => server.close(resolve));
+    return { port: fixed, fixed: true };
+  } catch {
+    const port = await freePort();
+    return { port, fixed: false };
+  }
+}
+
 /** Añade el ffmpeg empaquetado al PATH del proceso hijo. */
 function pathWithFfmpeg(env, ffmpegDir) {
   const key = process.platform === "win32" ? "Path" : "PATH";
@@ -98,7 +128,14 @@ async function startEngine(options = {}) {
   const resolvedBackend = backendDir || paths.backendDir;
   const resolvedFfmpeg = ffmpegDir || paths.ffmpegDir;
 
-  const port = await freePort();
+  const { port, fixed } = await stablePort(options.port);
+  if (!fixed) {
+    console.warn(
+      `[edgetape] el puerto ${options.port ?? DEFAULT_PORT} está ocupado: el motor usa ` +
+        `${port}. El OAuth (YouTube/TikTok/Meta) no funcionará hasta que el puerto ` +
+        `sea el mismo que registraste en el proveedor.`,
+    );
+  }
   const storage = path.join(userDataDir, "storage");
   fs.mkdirSync(storage, { recursive: true });
   const dbPath = path.join(userDataDir, "edgetape.db").replace(/\\/g, "/");
@@ -178,4 +215,11 @@ async function startEngine(options = {}) {
   };
 }
 
-module.exports = { enginePaths, runtimeIsComplete, startEngine, freePort };
+module.exports = {
+  enginePaths,
+  runtimeIsComplete,
+  startEngine,
+  freePort,
+  stablePort,
+  DEFAULT_PORT,
+};

@@ -248,6 +248,10 @@ Es la plataforma más fácil de las tres porque el respaldo manual siempre funci
    ```
    https://tu-dominio.com/api/youtube/callback
    ```
+   En la **app de escritorio** el motor escucha en el puerto 8765, así que el
+   URI es `http://127.0.0.1:8765/api/youtube/callback`. La pantalla de Cuentas
+   te muestra el valor exacto que usa el motor (`GET /api/oauth/redirects`) →
+   cópialo tal cual.
 5. Te da **Client ID** y **Client Secret**.
 
 ```bash
