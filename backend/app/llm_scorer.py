@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 import httpx
 
@@ -15,7 +16,8 @@ from .scorer import TOP_N, _TOKEN_RE, _limits_for, detect_clips
 logger = logging.getLogger(__name__)
 
 WINDOW_SEC = 90.0
-MAX_WINDOWS = 30
+BATCH_WINDOWS = 12
+MAX_WINDOWS = 200
 MAX_TEXT = 900
 
 SYSTEM_PROMPT = (
@@ -23,7 +25,8 @@ SYSTEM_PROMPT = (
     "Dada una ventana de transcripción de una grabación larga, elige los momentos "
     "que funcionarían mejor como clips independientes: pasajes específicos, "
     "emocionales, sorprendentes o instructivos. Nunca elijas conversación trivial, "
-    "logística o saludos."
+    "logística o saludos. Valora cada clip del 0 al 100 según su potencial para "
+    "funcionar como clip independiente."
 )
 
 
@@ -72,10 +75,7 @@ class LLMClipSelector:
         windows = _build_windows(segments)
         if not windows:
             return []
-        prompt = _build_prompt(windows, duration, top_n)
-        content = self._complete(prompt)
-        selections = _parse_response(content)
-        return _to_clips(selections, windows, top_n, platform)
+        return _select_batched(self._complete, windows, duration, top_n, platform)
 
     def _complete(self, prompt: str) -> str:
         resp = self._provider.complete(SYSTEM_PROMPT, prompt, temperature=0.2)
@@ -103,11 +103,12 @@ class RegistryClipSelector:
         windows = _build_windows(segments)
         if not windows:
             return []
-        prompt = _build_prompt(windows, duration, top_n)
+        return _select_batched(self._complete, windows, duration, top_n, platform)
+
+    def _complete(self, prompt: str) -> str:
         resp = self.registry.complete(SYSTEM_PROMPT, prompt, temperature=0.2)
         logger.info("clips seleccionados por %s (%s)", resp.provider, resp.model)
-        selections = _parse_response(resp.content)
-        return _to_clips(selections, windows, top_n, platform)
+        return resp.content
 
 
 def select_clips_safely(
@@ -141,7 +142,37 @@ def _build_windows(segments: list[dict], window_sec: float = WINDOW_SEC) -> list
         current = windows[-1]
         current["end"] = max(current["end"], seg["end"])
         current["segs"].append(seg)
+    return _fit_windows(windows)
+
+
+def _fit_windows(windows: list[dict], max_windows: int = MAX_WINDOWS) -> list[dict]:
+    """Reduce el número de ventanas sin perder cobertura.
+
+    Si hay más ventanas que el máximo, se fusionan de dos en dos (y así
+    sucesivamente): la grabación entera sigue cubierta, solo que con ventanas
+    más grandes. Es lo que permite clips de toda la duración del material en
+    lugar de solo el principio.
+    """
+    while len(windows) > max_windows:
+        merged: list[dict] = []
+        for i in range(0, len(windows), 2):
+            first = windows[i]
+            second = windows[i + 1] if i + 1 < len(windows) else None
+            if second is None:
+                merged.append(first)
+                continue
+            merged.append({
+                "start": first["start"],
+                "end": second["end"],
+                "segs": first["segs"] + second["segs"],
+            })
+        windows = merged
     return windows
+
+
+def _batch_windows(windows: list[dict], size: int = BATCH_WINDOWS) -> list[list[dict]]:
+    """Divide las ventanas en lotes para no mandar un prompt gigante."""
+    return [windows[i:i + size] for i in range(0, len(windows), size)]
 
 
 def _fmt_ts(seconds: float) -> str:
@@ -151,25 +182,110 @@ def _fmt_ts(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
-def _fmt_windows(windows: list[dict]) -> str:
+def _fmt_windows(windows: list[dict], offset: int = 0) -> str:
+    """Formatea las ventanas con su índice global (`W1`, `W2`...)."""
     lines = []
-    for i, w in enumerate(windows[:MAX_WINDOWS], 1):
+    for i, w in enumerate(windows, 1):
+        index = i + offset
         text = " ".join(s["text"] for s in w["segs"])
         if len(text) > MAX_TEXT:
             text = text[:MAX_TEXT] + "…"
-        lines.append(f"W{i} [{_fmt_ts(w['start'])} - {_fmt_ts(w['end'])}]: {text}")
+        lines.append(f"W{index} [{_fmt_ts(w['start'])} - {_fmt_ts(w['end'])}]: {text}")
     return "\n".join(lines)
 
 
-def _build_prompt(windows: list[dict], duration: float, top_n: int) -> str:
+def _build_prompt(windows: list[dict], duration: float, top_n: int,
+                  offset: int = 0) -> str:
+    first = offset + 1
+    last = offset + len(windows)
     return (
         f"Duración de la grabación: {_fmt_ts(duration)}.\n"
-        f"Ventanas de transcripción:\n{_fmt_windows(windows)}\n\n"
-        f"Elige los {top_n} mejores momentos para cortar como clips independientes.\n"
+        f"Ventanas de transcripción (W{first} a W{last}):\n"
+        f"{_fmt_windows(windows, offset)}\n\n"
+        f"Elige los {top_n} mejores momentos de ESTE TRAMO para cortar como "
+        "clips independientes.\n"
         "Devuelve SOLO un arreglo JSON de objetos, cada uno con los campos:\n"
         '{"window": <número de ventana 1-based>, "title": "<título corto y llamativo>", '
-        '"quote": "<cita corta y exacta de esa ventana>", "reason": "<una línea>"}'
+        '"quote": "<cita corta y exacta de esa ventana>", "reason": "<una línea>", '
+        '"score": <valoración del 0 al 100>}'
     )
+
+
+def _select_batched(
+    complete: Callable[[str], str],
+    windows: list[dict],
+    duration: float,
+    top_n: int,
+    platform: str | None = None,
+) -> list[dict]:
+    """Selecciona clips por lotes, con numeración global de ventanas.
+
+    Cada lote se resuelve por separado (para que el prompt quepa en el
+    contexto de los providers gratuitos) y lleva su numeración global, de
+    modo que el índice que devuelve el LLM sea inequívoco. Si un lote falla,
+    ese tramo se resuelve con el heurístico y el resto sigue con LLM.
+    """
+    batches = _batch_windows(windows)
+    if not batches:
+        return []
+    per_batch = max(1, math.ceil(top_n / len(batches)))
+    clips: list[dict] = []
+    offset = 0
+    for index, batch in enumerate(batches):
+        try:
+            prompt = _build_prompt(batch, duration, per_batch, offset=offset)
+            selections = _parse_response(complete(prompt))
+            clips.extend(
+                _to_clips(selections, batch, per_batch, platform, offset=offset)
+            )
+        except Exception as exc:  # noqa: BLE001 — un lote no tumba el resto
+            logger.warning(
+                "lote %d/%d sin respuesta válida del LLM (%s): heurístico para ese tramo",
+                index + 1, len(batches), exc,
+            )
+            segments = [s for w in batch for s in w["segs"]]
+            clips.extend(_normalize_scores(detect_clips(segments, per_batch, platform)))
+        offset += len(batch)
+    return _rank_clips(clips, top_n)
+
+
+def _normalize_scores(clips: list[dict]) -> list[dict]:
+    """Normaliza los scores heurísticos (suma por segmento) a escala 0..1."""
+    if not clips:
+        return []
+    top = max(float(c.get("score") or 0.0) for c in clips)
+    if top <= 0:
+        return clips
+    for clip in clips:
+        clip["score"] = round(float(clip.get("score") or 0.0) / top, 3)
+    return clips
+
+
+def _clip_score(value: object) -> float:
+    """Score del LLM (0-100) normalizado a 0..1."""
+    try:
+        score = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.5
+    if score > 1.0:
+        score = score / 100.0
+    return max(0.0, min(1.0, score))
+
+
+def _rank_clips(clips: list[dict], top_n: int) -> list[dict]:
+    """Se quedan los `top_n` mejores clips (por score) ordenados en el tiempo."""
+    best: dict[tuple[float, float], dict] = {}
+    for clip in clips:
+        key = (round(float(clip["start"]), 2), round(float(clip["end"]), 2))
+        current = best.get(key)
+        if current is None or float(clip.get("score") or 0) > float(current.get("score") or 0):
+            best[key] = clip
+    ordered = sorted(
+        best.values(), key=lambda c: (-float(c.get("score") or 0), c["start"])
+    )
+    ordered = ordered[:top_n]
+    ordered.sort(key=lambda c: c["start"])
+    return ordered
 
 
 def _parse_response(content: str) -> list[dict]:
@@ -196,16 +312,19 @@ def _best_segment(segs: list[dict], quote: str) -> dict:
 
 
 def _to_clips(selections: list[dict], windows: list[dict], top_n: int,
-              platform: str | None = None) -> list[dict]:
+              platform: str | None = None, offset: int = 0) -> list[dict]:
     _, MAX_LEN = _limits_for(platform)
     clips: list[dict] = []
     for sel in selections:
         if not isinstance(sel, dict):
             continue
         idx = sel.get("window")
-        if not isinstance(idx, int) or not (1 <= idx <= len(windows)):
+        if not isinstance(idx, int):
             continue
-        window = windows[idx - 1]
+        local = idx - 1 - offset
+        if not (0 <= local < len(windows)):
+            continue
+        window = windows[local]
         quote = str(sel.get("quote") or "").strip()
         title = str(sel.get("title") or "").strip() or "Momento clave"
 
@@ -238,15 +357,17 @@ def _to_clips(selections: list[dict], windows: list[dict], top_n: int,
             "title": title,
             "line": quote or script[:120],
             "script": script,
-            "score": 1.0,
+            "score": _clip_score(sel.get("score")),
         })
 
     clips.sort(key=lambda c: c["start"])
     merged: list[dict] = []
     for clip in clips:
         if merged and clip["start"] < merged[-1]["end"]:
-            merged[-1]["end"] = min(max(merged[-1]["end"], clip["end"]), merged[-1]["start"] + MAX_LEN)
-            merged[-1]["duration"] = round(merged[-1]["end"] - merged[-1]["start"], 3)
+            previous = merged[-1]
+            previous["end"] = min(max(previous["end"], clip["end"]), previous["start"] + MAX_LEN)
+            previous["duration"] = round(previous["end"] - previous["start"], 3)
+            previous["score"] = max(float(previous.get("score") or 0), float(clip.get("score") or 0))
             continue
         merged.append(clip)
     for c in merged:

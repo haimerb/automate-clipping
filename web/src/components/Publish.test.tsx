@@ -25,6 +25,7 @@ function makeJob(overrides: Partial<Job> = {}): Job {
     owner_id: "user1",
     source: "upload",
     source_url: null,
+    brand_kit: {},
     status: "done",
     progress: 100,
     error: null,

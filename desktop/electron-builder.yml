@@ -20,8 +20,19 @@ extraResources:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
+      - "!**/.env"          # nunca empaquetar secretos del repo
+      - "!**/.env.*"
+      - "!**/.venv/**"     # el venv local del desarrollo no viaja
+      - "!**/storage/**"   # ni los jobs del desarrollo
+      - "!**/node_modules/**"
   - from: ../web/dist
     to: web/dist
+  # Runtime del motor: Python standalone con las dependencias y ffmpeg.
+  # Sin esto la app instalada no arranca en una máquina sin Python/ffmpeg.
+  - from: build/runtime/python
+    to: python
+  - from: build/runtime/ffmpeg
+    to: ffmpeg
 
 win:
   target:

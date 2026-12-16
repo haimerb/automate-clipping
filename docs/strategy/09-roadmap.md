@@ -26,16 +26,22 @@ publica a un canal; y sube una grabación larga y obtiene clips con cortes
 limpios.
 
 Incluye:
-- Shell Electron (Windows primero) + motor local.
+- Shell Electron (Windows primero) + motor local — **hecho** (runtime Python +
+  ffmpeg empaquetados, smoke E2E en CI).
 - Pipeline `generate` con NIM/Ollama, TTS con caché, storyboard explícito,
-  brand kit básico, miniaturas por plantilla.
-- Clips: VAD + eliminación de silencios + lotes del selector LLM.
-- Publicación a YouTube/TikTok/Meta con cola y reintentos.
-- Workspace/brand/channel + selector.
+  brand kit básico, miniaturas por plantilla — **hecho** (la edición del
+  storyboard y el smart crop de imágenes quedan fuera).
+- Clips: VAD + eliminación de silencios + lotes del selector LLM — **hecho**.
+- Publicación a YouTube/TikTok/Meta con cola y reintentos — **parcial**: los
+  destinos están, la cola con reintentos para la publicación manual está
+  pendiente.
+- Workspace/brand/channel + selector — **hecho**.
 
 **No incluye**: equipos, i18n completo, KG, learning loop, editor visual.
 
 **Métrica de éxito**: ≥70 % de clips publicables sin edición manual.
+
+**Estado**: release `v0.2.0` (ver `docs/releases/v0.2.0.md`).
 
 ### V1 — "Es una plataforma"
 

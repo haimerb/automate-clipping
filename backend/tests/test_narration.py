@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _fake_voice(text: str, voice: str | None, out: Path) -> str:
+def _fake_voice(text: str, voice: str | None, out: Path, **kwargs) -> str:
     subprocess.run(
         [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
@@ -101,7 +101,7 @@ def test_build_narration_warns_when_gtts_used(
     monkeypatch.setenv("EDGETAPE_TTS_PROVIDER", "auto")
     monkeypatch.setenv("EDGETAPE_TTS_PAUSE_MS", "0")
 
-    def _gtts_voice(text: str, voice: str | None, out: Path) -> str:
+    def _gtts_voice(text: str, voice: str | None, out: Path, **kwargs) -> str:
         aig._LAST_TTS_PROVIDER = "gtts"
         return _fake_voice(text, voice, out)
 

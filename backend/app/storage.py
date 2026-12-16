@@ -203,6 +203,22 @@ class JobStore:
         path = self.job_dir(job_id) / "clips.json"
         path.write_text(json.dumps([c.model_dump() for c in clips]), encoding="utf-8")
 
+    def save_storyboard(self, job_id: str, storyboard: dict) -> None:
+        """Guarda el guion visual del job (`storyboard.json`)."""
+        path = self.job_dir(job_id) / "storyboard.json"
+        path.write_text(json.dumps(storyboard, ensure_ascii=False), encoding="utf-8")
+
+    def get_storyboard(self, job_id: str) -> dict | None:
+        path = self.job_dir(job_id) / "storyboard.json"
+        if not path.exists():
+            return None
+        try:
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw) if raw.strip() else None
+        except (OSError, json.JSONDecodeError):
+            return None
+        return data if isinstance(data, dict) else None
+
     def get_clips(self, job_id: str) -> list[Clip]:
         path = self.job_dir(job_id) / "clips.json"
         if not path.exists():

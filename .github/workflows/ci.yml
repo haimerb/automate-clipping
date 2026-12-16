@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, develop, staging]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -59,3 +59,33 @@ jobs:
       - name: Typecheck + build
         working-directory: web
         run: pnpm build
+
+  desktop:
+    name: Desktop (runtime + smoke E2E)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Instalar dependencias del frontend
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Build del frontend (la UI se sirve desde el motor)
+        working-directory: web
+        run: pnpm build
+
+      - name: Construir el runtime (Python standalone + ffmpeg)
+        run: node desktop/scripts/build-runtime.mjs --platform linux
+
+      - name: Prueba E2E del runtime de escritorio
+        run: node desktop/scripts/smoke.mjs

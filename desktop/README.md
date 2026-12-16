@@ -17,9 +17,10 @@ UI contra él, de modo que la SPA (`web/`) y la API siguen siendo las mismas.
 
 ## Requisitos
 
-- **Python 3.10+** con las dependencias del backend (`pip install -r backend/requirements.txt`).
-- **ffmpeg + ffprobe** en el PATH (el render y los cortes los usa el motor).
 - **Node 20+** para instalar el shell.
+- En **desarrollo**: Python 3.10+ con las dependencias del backend
+  (`pip install -r backend/requirements.txt`) y ffmpeg + ffprobe en el PATH.
+  En la app **empaquetada** no hace falta nada de esto: viaja el runtime.
 
 En desarrollo el shell usa el Python del sistema. Para elegir otro:
 `EDGETAPE_PYTHON=/ruta/a/python`.
@@ -52,17 +53,57 @@ La UI que sirve el motor es `web/dist`, así que hay que compilarlo antes:
 cd web && pnpm install && pnpm build
 ```
 
+## Runtime empaquetado (sidecar)
+
+Para que el instalador funcione en una máquina **sin Python ni ffmpeg**, el
+runtime se construye y se empaqueta:
+
+```
+resources/
+  python/   → Python standalone (relocatable) + requirements del backend
+  ffmpeg/   → ffmpeg y ffprobe
+  backend/  → el motor
+  web/dist/ → la UI que sirve el motor
+```
+
+```bash
+cd desktop
+pnpm runtime          # descarga Python standalone + ffmpeg y compila el motor
+pnpm smoke            # prueba E2E con ese runtime (motor + job + export)
+pnpm dist             # instalador NSIS en desktop/release/
+```
+
+`pnpm runtime` usa:
+
+- **Python**: build *install_only* de [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
+  (3.12, el mismo que valida la CI) + `pip install -r backend/requirements.txt`.
+- **ffmpeg**: build estático de [gyan.dev](https://www.gyan.dev/ffmpeg/builds/)
+  (Windows) o de [johnvansickle.com](https://johnvansickle.com/ffmpeg/)
+  (Linux). macOS no tiene build portable en el script: instalá ffmpeg con brew.
+
+Flags útiles: `--platform linux|win32`, `--skip-python`, `--skip-ffmpeg`,
+`--out <dir>`.
+
+## Prueba E2E (smoke)
+
+`pnpm smoke` levanta el motor **con el runtime empaquetado** y recorre el
+camino completo: health, UI, registro, subida de un video de prueba generado
+con el ffmpeg incluido, job completo y export del clip. Es lo que verifica que
+el instalador sirve en una máquina limpia.
+
+Sin runtime construido usa el Python del sistema (y avisa), así que también
+sirve como prueba rápida en desarrollo.
+
 ## Empaquetado (Windows)
 
 ```bash
 cd desktop
-pnpm dist          # instalador NSIS en desktop/release/
+pnpm runtime && pnpm dist   # instalador NSIS en desktop/release/
 ```
 
-`electron-builder` copia `backend/` y `web/dist` como recursos. **Pendiente**
-para el instalador real: empaquetar un runtime de Python (por ejemplo con
-PyInstaller) en `resources/python/`, porque hoy el motor usa el Python del
-sistema.
+`electron-builder` copia `backend/`, `web/dist/` y el runtime
+(`build/runtime/{python,ffmpeg}`) como recursos. El `.env` del repo queda
+**excluido** a propósito: el instalador nunca lleva secretos.
 
 ## Limitaciones conocidas (Fase 0)
 
@@ -72,3 +113,4 @@ sistema.
 - Meta y TikTok exigen un redirect `https` público; en escritorio hay que
   exponer el `127.0.0.1` con un túnel o configurar el redirect de la app.
 - No hay auto-update todavía (el `dist` genera el instalador a mano).
+- El instalador ronda los 200 MB comprimidos (Python + ffmpeg + motor).

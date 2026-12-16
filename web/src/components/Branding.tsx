@@ -19,7 +19,7 @@ import {
 import type { BrandingInfo } from "../api";
 import { EDGE, MARK, MONO } from "../theme";
 
-export default function Branding() {
+export default function Branding({ channelId }: { channelId?: string | null }) {
   const [info, setInfo] = useState<BrandingInfo | null>(null);
   const [channelName, setChannelName] = useState("FUTBOL VIRAL EDITS");
   const [tagline, setTagline] = useState("Resúmenes virales de fútbol");
@@ -47,6 +47,7 @@ export default function Branding() {
         channel_name: channelName.trim() || "FUTBOL VIRAL EDITS",
         tagline: tagline.trim(),
         background_url: backgroundUrl.trim() || null,
+        channel_id: channelId ?? null,
       });
       setInfo(b);
       window.dispatchEvent(new CustomEvent("edgetape:branding", { detail: b }));
