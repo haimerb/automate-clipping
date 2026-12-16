@@ -69,6 +69,7 @@ resources/
 ```bash
 cd desktop
 pnpm runtime          # descarga Python standalone + ffmpeg y compila el motor
+pnpm test             # tests del runtime (descarga con reintentos, extracción)
 pnpm smoke            # prueba E2E con ese runtime (motor + job + export)
 pnpm dist             # instalador NSIS en desktop/release/
 ```
