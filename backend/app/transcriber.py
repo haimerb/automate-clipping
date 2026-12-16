@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import random
-import zlib
 
 import httpx
 
@@ -34,6 +33,17 @@ _NORMAL_SENTENCES = [
     "Los primeros mil suscriptores son los más difíciles porque nadie te conoce todavía.",
 ]
 
+# Prefijos con palabra-gancho: el heurístico solo abre un clip si la frase
+# contiene una (HOOK_WORDS en scorer.py), así que las frases del mock la llevan
+# siempre para que el pipeline produzca clips.
+_HOOK_PREFIXES = [
+    "Clave:",
+    "Dato importante:",
+    "Error común:",
+    "Lo más importante:",
+    "Secreto:",
+]
+
 _HOOK_SENTENCES = [
     "La conclusión clave es que esta fue la decisión más importante que tomamos en todo el año.",
     "Esto es lo que nadie te cuenta: la primera versión simplemente fracasó.",
@@ -53,6 +63,9 @@ _HOOK_SENTENCES = [
 ]
 
 
+MOCK_SEED = 20240617
+
+
 class MockTranscriber:
     """Deterministic fake transcription so the whole pipeline runs without a model."""
 
@@ -62,24 +75,36 @@ class MockTranscriber:
         self.name = "mock"
 
     def transcribe(self, path: str, duration: float) -> list[dict]:
-        seed = zlib.crc32(str(path).encode("utf-8"))
-        rng = random.Random(seed)
+        # La semilla es fija: el guion simulado es el mismo para todos los
+        # videos. Con la semilla por ruta (que incluye el uuid del job) el
+        # pipeline cambiaba de resultado en cada ejecución y a veces no
+        # quedaba ningún clip: tests y CI se volvían flaky.
+        rng = random.Random(MOCK_SEED)
         segments: list[dict] = []
         t = 0.0
         # Generate more key moments spread throughout the video
         num_keys = rng.randint(4, 7)
         key_interval = duration / num_keys
         next_key = key_interval
+        burst_index = 0
         while t < duration - 3.0:
             if t >= next_key:
                 # Generate a cluster of hook sentences (engaging content)
                 burst = rng.randint(3, 5)
-                for _ in range(burst):
-                    seg_len = min(rng.uniform(8.0, 15.0), duration - t - 2.0)
+                if burst_index == 0:
+                    # El primer bloque se garantiza largo (>=30 s): el pipeline
+                    # necesita un clip que pase el mínimo de la plataforma y,
+                    # si no, el job termina sin clips (y el test con él).
+                    burst = 5
+                for i in range(burst):
+                    floor = 10.0 if (burst_index == 0 and i < 4) else 8.0
+                    seg_len = min(rng.uniform(floor, 15.0), duration - t - 2.0)
                     if seg_len < 3.0:
                         break
-                    segments.append({"start": t, "end": t + seg_len, "text": rng.choice(_HOOK_SENTENCES)})
+                    text = f"{rng.choice(_HOOK_PREFIXES)} {rng.choice(_HOOK_SENTENCES)}"
+                    segments.append({"start": t, "end": t + seg_len, "text": text})
                     t += seg_len + rng.uniform(0.3, 0.8)
+                burst_index += 1
                 next_key += key_interval
                 t += rng.uniform(3.0, 6.0)
                 continue
