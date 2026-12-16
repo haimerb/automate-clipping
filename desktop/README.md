@@ -45,6 +45,18 @@ En desarrollo se usan los mismos datos que el backend local si definís
 `EDGETAPE_STORAGE` / `EDGETAPE_DATABASE_URL` en el entorno (tienen prioridad
 sobre los valores por defecto del shell).
 
+### Puerto y OAuth
+
+El motor escucha **siempre en el puerto 8765** (`EDGETAPE_DESKTOP_PORT` lo
+cambia). Es fijo a propósito: el `redirect_uri` del OAuth
+(`http://127.0.0.1:8765/api/youtube/callback`) tiene que ser **estable** para
+poder registrarlo en Google Cloud / TikTok / Meta. Si el puerto está ocupado,
+el motor arranca en otro libre y avisa por consola: el OAuth no funcionará
+hasta registrar el URI con ese puerto.
+
+La pantalla **Cuentas → Vincular cuenta** muestra el `redirect_uri` exacto que
+usa el backend (`GET /api/oauth/redirects`) para que se copie tal cual.
+
 ## Build del frontend
 
 La UI que sirve el motor es `web/dist`, así que hay que compilarlo antes:
