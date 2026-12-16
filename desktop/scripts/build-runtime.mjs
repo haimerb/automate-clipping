@@ -265,16 +265,38 @@ function pythonBinary(pythonDir, platform) {
   return findFile(pythonDir, "python3.12") || findFile(pythonDir, "python3") || preferred;
 }
 
+/**
+ * Consulta la API de GitHub con reintentos.
+ *
+ * Sin token la API limitita a 60 peticiones/hora por IP y los runners de CI
+ * comparten IP → 403 aleatorios. Con `GITHUB_TOKEN` el límite es mucho mayor;
+ * los reintentos con backoff cubren el resto.
+ */
+async function fetchGitHub(url, { attempts = 4 } = {}) {
+  const headers = { "user-agent": "edgetape-desktop-build" };
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  if (token) headers.authorization = `Bearer ${token}`;
+  let lastStatus = 0;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const resp = await fetch(url, { headers });
+    if (resp.ok) return resp;
+    lastStatus = resp.status;
+    const retryable = resp.status === 403 || resp.status === 429 || resp.status >= 500;
+    if (!retryable || attempt === attempts) break;
+    const wait = 1500 * attempt;
+    log(`GitHub respondió ${resp.status}; reintento ${attempt}/${attempts - 1} en ${wait} ms`);
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+  throw new Error(`no se pudo consultar python-build-standalone (${lastStatus})`);
+}
+
 async function buildPython(platform, version, outDir) {
   const target = path.join(outDir, "python");
   fs.rmSync(target, { recursive: true, force: true });
   fs.mkdirSync(target, { recursive: true });
 
   log("buscando el build de Python", version, "para", platform);
-  const resp = await fetch(PYTHON_RELEASES_API, {
-    headers: { "user-agent": "edgetape-desktop-build" },
-  });
-  if (!resp.ok) throw new Error(`no se pudo consultar python-build-standalone (${resp.status})`);
+  const resp = await fetchGitHub(PYTHON_RELEASES_API);
   const release = await resp.json();
   const tag = PLATFORM_TAGS[platform];
   const pattern = new RegExp(
@@ -414,6 +436,7 @@ export {
   extractTar,
   extractTarGz,
   extractZip,
+  fetchGitHub,
   findFile,
   pythonBinary,
   trimPython,
