@@ -430,6 +430,11 @@ export function generateBranding(input: BrandingInput): Promise<BrandingInfo> {
   });
 }
 
+/** Los `redirect_uri` de OAuth que usa el backend (derivados de la request). */
+export function getOAuthRedirects(): Promise<Record<string, string>> {
+  return request<Record<string, string>>("/api/oauth/redirects");
+}
+
 export function getBranding(): Promise<BrandingInfo> {
   return request<BrandingInfo>("/api/channel/branding");
 }

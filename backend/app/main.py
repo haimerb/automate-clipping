@@ -602,6 +602,21 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
 
     # ── publicación real en YouTube ──────────────────
 
+    @app.get("/api/oauth/redirects")
+    def oauth_redirects(request: Request) -> dict:
+        """Los `redirect_uri` que usa el backend, derivados de esta request.
+
+        Es lo que hay que registrar **carácter por carácter** en el panel de
+        Google Cloud (YouTube), TikTok o Meta. En escritorio el motor escucha
+        siempre en el mismo puerto, así que el valor no cambia entre arranques.
+        """
+        base = str(request.base_url).rstrip("/")
+        return {
+            "youtube": f"{base}/api/youtube/callback",
+            "tiktok": f"{base}/api/tiktok/callback",
+            "meta": f"{base}/api/meta/callback",
+        }
+
     @app.get("/api/accounts/{account_id}/youtube/auth")
     def youtube_auth_url(
         account_id: str,

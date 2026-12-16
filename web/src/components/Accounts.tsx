@@ -25,6 +25,7 @@ import {
   deleteAccount,
   getAccounts,
   getMetaAuthUrl,
+  getOAuthRedirects,
   getTiktokAuthUrl,
   getYoutubeAuthUrl,
   updateAccount,
@@ -91,6 +92,7 @@ const OAUTH_HELP: Record<"youtube" | "tiktok" | "meta", { title: string; body: R
   },
 };
 
+/** Fallback si el backend no responde (el valor real lo da la API). */
 const REDIRECT_HINT: Record<"youtube" | "tiktok" | "meta", string> = {
   youtube: "http://localhost:8000/api/youtube/callback",
   tiktok: "http://localhost:8000/api/tiktok/callback",
@@ -113,6 +115,7 @@ export default function Accounts({
 }) {
   const toast = useToast();
   const [accounts, setAccounts] = useState<LinkedAccount[]>([]);
+  const [redirects, setRedirects] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<LinkedAccount | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -140,6 +143,18 @@ export default function Accounts({
   useEffect(() => {
     void refresh();
   }, [channelId]);
+
+  useEffect(() => {
+    let alive = true;
+    getOAuthRedirects()
+      .then((r) => {
+        if (alive) setRedirects(r);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     // El resultado del callback OAuth lo detecta App (viene en la query de la
@@ -558,12 +573,16 @@ export default function Accounts({
                     </Box>
                     <TextField
                       label="Redirect URI (autorizado en la app)"
-                      placeholder={REDIRECT_HINT[oauthKind]}
-                      value={form.redirect_uri ?? ""}
-                      onChange={(e) => setForm({ ...form, redirect_uri: e.target.value })}
+                      value={redirects[oauthKind] ?? REDIRECT_HINT[oauthKind]}
                       fullWidth
                       sx={{ mt: 2 }}
-                      helperText="Debe coincidir con la URL de redireccionamiento autorizada en la app. En producción pon el dominio real (no localhost)."
+                      slotProps={{
+                        input: {
+                          readOnly: true,
+                          style: { fontFamily: MONO, fontSize: "0.8rem" },
+                        },
+                      }}
+                      helperText="Copia este valor exacto en el panel del proveedor (Google Cloud / TikTok / Meta). Es el que usa el motor: no hace falta escribirlo a mano."
                     />
                     <Alert severity="info" sx={{ mt: 2 }}>
                       Después de guardar, pulsa{" "}
