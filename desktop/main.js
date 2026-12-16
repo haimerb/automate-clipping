@@ -12,16 +12,14 @@
  */
 
 const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require("electron");
-const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
-const net = require("node:net");
 const path = require("node:path");
+
+const { startEngine } = require("./engine");
 
 const IS_PACKAGED = app.isPackaged;
 const RESOURCES = IS_PACKAGED ? process.resourcesPath : path.resolve(__dirname, "..");
-const BACKEND_DIR = path.join(RESOURCES, "backend");
-const HEALTH_TIMEOUT_MS = 90_000;
 
 let mainWindow = null;
 let backendProcess = null;
@@ -70,77 +68,14 @@ async function loadOrCreateSecret() {
   return secret;
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-function pythonExecutable() {
-  if (process.env.EDGETAPE_PYTHON) return process.env.EDGETAPE_PYTHON;
-  if (IS_PACKAGED) return path.join(RESOURCES, "python", "python.exe");
-  return process.platform === "win32" ? "python" : "python3";
-}
-
-async function waitForHealth(port) {
-  const deadline = Date.now() + HEALTH_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    if (backendProcess && backendProcess.exitCode !== null) return false;
-    try {
-      const resp = await fetch(`http://127.0.0.1:${port}/api/health`);
-      if (resp.ok) return true;
-    } catch {
-      // todavía no levanta
-    }
-    await new Promise((resolve) => setTimeout(resolve, 400));
-  }
-  return false;
-}
-
 async function startBackend() {
-  const port = await freePort();
-  const storage = ensureDir(path.join(userDataDir(), "storage"));
-  const dbPath = path.join(userDataDir(), "edgetape.db").replace(/\\/g, "/");
-  const env = {
-    ...process.env,
-    PYTHONUTF8: "1",
-    PYTHONIOENCODING: "utf-8",
-    EDGETAPE_STORAGE: storage,
-    EDGETAPE_DATABASE_URL: `sqlite:///${dbPath}`,
-    EDGETAPE_JWT_SECRET: await loadOrCreateSecret(),
-    // Sin Redis en escritorio: los jobs corren en un hilo del propio proceso.
-    EDGETAPE_ASYNC_BACKEND: "inproc",
-  };
-  const args = [
-    "-m",
-    "uvicorn",
-    "app.main:app",
-    "--host",
-    "127.0.0.1",
-    "--port",
-    String(port),
-  ];
-  backendProcess = spawn(pythonExecutable(), args, {
-    cwd: BACKEND_DIR,
-    env,
-    windowsHide: true,
+  const engine = await startEngine({
+    resourcesDir: RESOURCES,
+    userDataDir: userDataDir(),
+    extraEnv: { EDGETAPE_JWT_SECRET: await loadOrCreateSecret() },
   });
-  backendProcess.stdout?.on("data", (data) => process.stdout.write(`[motor] ${data}`));
-  backendProcess.stderr?.on("data", (data) => process.stderr.write(`[motor] ${data}`));
-  backendProcess.on("exit", (code) => {
-    console.log(`[motor] terminado (code=${code})`);
-  });
-  const healthy = await waitForHealth(port);
-  if (!healthy) {
-    throw new Error("El motor local no respondió a tiempo (revisá que Python y ffmpeg estén instalados).");
-  }
-  return port;
+  backendProcess = engine.process;
+  return engine.port;
 }
 
 function stopBackend() {

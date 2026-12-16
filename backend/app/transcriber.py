@@ -107,9 +107,12 @@ class WhisperTranscriber:
         import logging
         log = logging.getLogger(__name__)
         log.info("Whisper: transcribing %s (duration=%.1f)", path, duration or 0)
+        # El VAD descarta los tramos sin voz: sin él la transcripción arrastra
+        # silencios y el selector de clips razona sobre material que nadie oye.
+        vad = os.environ.get("EDGETAPE_WHISPER_VAD", "1") != "0"
         segments, info = self._model.transcribe(
             str(path),
-            vad_filter=False,
+            vad_filter=vad,
             language="es",
         )
         out: list[dict] = []

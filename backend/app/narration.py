@@ -162,12 +162,16 @@ def build_narration(
     voice: str,
     tmp: Path,
     pause_ms: int | None = None,
+    cache_root: Path | str | None = None,
 ) -> Narration:
     """Sintetiza cada oración y devuelve límites reales para el montaje.
 
     `starts/ends` incluyen la pausa posterior a cada oración, así el corte de la
     escena coincide con el inicio de la siguiente. `durations` es el audio puro
     de cada oración (sin pausa).
+
+    Con `cache_root` la locución se cachea por hash del texto: un rerender del
+    mismo guion reutiliza el audio ya sintetizado.
     """
     tmp = Path(tmp)
     tmp.mkdir(parents=True, exist_ok=True)
@@ -202,7 +206,7 @@ def build_narration(
             mp3 = tmp / f"tts_{i}.mp3"
             try:
                 _aig._LAST_TTS_PROVIDER = None
-                produced = _aig.build_voiceover(sentence, voice, mp3)
+                produced = _aig.build_voiceover(sentence, voice, mp3, cache_root=cache_root)
                 used = getattr(_aig, "_LAST_TTS_PROVIDER", None)
                 if used:
                     actual_providers.add(used)

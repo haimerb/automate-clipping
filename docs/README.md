@@ -1,5 +1,12 @@
 # Documentación de edgetape
 
+## `releases/`
+
+Notas de release: qué cambia para el usuario en cada versión publicada.
+
+- `v0.2.0.md` — clips sin silencios, selector LLM por lotes, caché de TTS,
+  storyboard por escena, miniaturas con brand kit y runtime de escritorio.
+
 ## `deploy-remoto.md`
 
 Runbook de despliegue y credenciales: dominio público y `EDGETAPE_PUBLIC_BASE_URL`, registro de

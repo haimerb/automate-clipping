@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -183,25 +185,67 @@ class JobStore:
                     jobs.append(job)
         return jobs
 
+    @staticmethod
+    def _write_atomic(path: Path, content: str) -> None:
+        """Escribe un JSON sin dejar el archivo a medias.
+
+        La tarea de procesamiento reescribe `job.json` mientras la API lo lee:
+        con `write_text` un lector puede pillarse un archivo vacío o truncado.
+        Con un temporal + `os.replace` el lector siempre ve la versión anterior
+        o la nueva, nunca una mezcla.
+        """
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(content, encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                # En Windows, si un lector tiene el archivo abierto, `replace`
+                # falla: se reintenta un momento.
+                if attempt == 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+
     def get_job(self, job_id: str) -> Job | None:
         path = self.job_dir(job_id) / "job.json"
         if not path.exists():
             return None
-        try:
-            raw = path.read_text(encoding="utf-8")
-            if not raw.strip():
-                return None
-            return Job.model_validate_json(raw)
-        except Exception:  # noqa: BLE001
-            return None
+        for attempt in range(3):
+            try:
+                raw = path.read_text(encoding="utf-8")
+                if not raw.strip():
+                    return None
+                return Job.model_validate_json(raw)
+            except Exception:  # noqa: BLE001 — lectura concurrente: se reintenta
+                if attempt == 2:
+                    return None
+                time.sleep(0.05)
+        return None
 
     def save_job(self, job: Job) -> None:
         path = self.job_dir(job.id) / "job.json"
-        path.write_text(job.model_dump_json(), encoding="utf-8")
+        self._write_atomic(path, job.model_dump_json())
 
     def save_clips(self, job_id: str, clips: list[Clip]) -> None:
         path = self.job_dir(job_id) / "clips.json"
-        path.write_text(json.dumps([c.model_dump() for c in clips]), encoding="utf-8")
+        self._write_atomic(path, json.dumps([c.model_dump() for c in clips]))
+
+    def save_storyboard(self, job_id: str, storyboard: dict) -> None:
+        """Guarda el guion visual del job (`storyboard.json`)."""
+        path = self.job_dir(job_id) / "storyboard.json"
+        self._write_atomic(path, json.dumps(storyboard, ensure_ascii=False))
+
+    def get_storyboard(self, job_id: str) -> dict | None:
+        path = self.job_dir(job_id) / "storyboard.json"
+        if not path.exists():
+            return None
+        try:
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw) if raw.strip() else None
+        except (OSError, json.JSONDecodeError):
+            return None
+        return data if isinstance(data, dict) else None
 
     def get_clips(self, job_id: str) -> list[Clip]:
         path = self.job_dir(job_id) / "clips.json"
@@ -244,7 +288,7 @@ class JobStore:
 
     def save_posts(self, job_id: str, posts: list[PlatformPost]) -> None:
         path = self._posts_path(job_id)
-        path.write_text(json.dumps([p.model_dump() for p in posts]), encoding="utf-8")
+        self._write_atomic(path, json.dumps([p.model_dump() for p in posts]))
         job = self.get_job(job_id)
         if job is not None:
             job.post_count = len(posts)

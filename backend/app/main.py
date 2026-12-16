@@ -5,7 +5,7 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -25,6 +25,7 @@ from .auth import (
 )
 from . import ai_generate as aigen
 from .api_v1 import router as api_v1_router
+from .brand_kit import parse_brand_kit
 from .db import get_db, init_db
 from . import publish as pubmod
 from . import meta_publish as metapub
@@ -95,6 +96,18 @@ def _resolve_storage(storage_root: str | Path | None) -> JobStore:
 
 class YoutubeRequest(BaseModel):
     url: str
+    # Canal del work context: define el brand kit del job (miniaturas).
+    channel_id: str | None = None
+
+
+def _brand_kit_for(db, channel_id: str | None) -> dict:
+    """El brand kit del canal (o el kit por defecto si no hay canal)."""
+    from .brand_kit import kit_for_channel, kit_to_dict
+
+    try:
+        return kit_to_dict(kit_for_channel(db, channel_id))
+    except Exception:  # noqa: BLE001 — sin brand kit es un job normal
+        return {}
 
 
 def _build_dashboard(store: JobStore, owner_id: str) -> DashboardStats:
@@ -151,6 +164,7 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
     init_db()
 
     app = FastAPI(title="ClipForge", version="0.1.0")
+    app.state.store = store
     app.include_router(api_v1_router)
 
     app.add_middleware(
@@ -461,18 +475,22 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
 
     @app.post("/api/channel/branding", response_model=BrandingInfo, status_code=201)
     def generate_branding(
-        body: BrandingCreate, user: User = Depends(get_current_user)
+        body: BrandingCreate,
+        user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
     ) -> BrandingInfo:
         from .branding import generate_channel_assets
 
         bdir = _branding_dir(user.id)
         bdir.mkdir(parents=True, exist_ok=True)
+        kit = _brand_kit_for(db, body.channel_id)
         try:
             meta = generate_channel_assets(
                 bdir,
                 channel_name=body.channel_name,
                 tagline=body.tagline,
                 background_url=body.background_url,
+                kit=kit or None,
             )
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=f"no se pudo generar la marca: {exc}")
@@ -553,6 +571,8 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
             source_url=None,
             owner_id=user.id,
         )
+        job.brand_kit = _brand_kit_for(db, body.channel_id)
+        store.save_job(job)
         job_dir = store.job_dir(job.id)
         job_dir.mkdir(parents=True, exist_ok=True)
         meta = {
@@ -778,10 +798,14 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
     @app.post("/api/jobs", status_code=202)
     async def create_job(
         file: UploadFile = File(...),
+        channel_id: str | None = Form(default=None),
         user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
         _rl: None = Depends(jobs_rate_limit),
     ) -> Job:
         job = store.create_job(file.filename or "upload", owner_id=user.id)
+        job.brand_kit = _brand_kit_for(db, channel_id)
+        store.save_job(job)
         dest = store.upload_path(job.id)
         declared = file.headers.get("content-length") if file.headers else None
         if declared and declared.isdigit() and int(declared) > max_upload_bytes:
@@ -808,12 +832,15 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
             store.delete_job(job.id)
             raise
         enqueue_job(job.id, str(store.root))
-        return store.get_job(job.id)  # type: ignore[return-value]
+        # Se devuelve el job en memoria: releerlo del disco puede fallar si la
+        # tarea ya está reescribiendo `job.json` (carrera de lectura).
+        return job
 
     @app.post("/api/jobs/youtube", status_code=202, response_model=Job)
     async def create_youtube_job(
         body: YoutubeRequest,
         user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
         _rl: None = Depends(jobs_rate_limit),
     ) -> Job:
         if not is_youtube_url(body.url.strip()):
@@ -821,13 +848,16 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         job = store.create_job(
             "video de YouTube", source="youtube", source_url=body.url.strip(), owner_id=user.id
         )
+        job.brand_kit = _brand_kit_for(db, body.channel_id)
+        store.save_job(job)
         enqueue_job(job.id, str(store.root))
-        return store.get_job(job.id)  # type: ignore[return-value]
+        return job
 
     @app.post("/api/jobs/url", status_code=202, response_model=Job)
     async def create_url_job(
         body: YoutubeRequest,
         user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
         _rl: None = Depends(jobs_rate_limit),
     ) -> Job:
         """Crea job desde cualquier URL descargable (YouTube, Twitch, Zoom, Vimeo, …).
@@ -840,8 +870,10 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         job = store.create_job(
             "video desde URL", source="url", source_url=url, owner_id=user.id
         )
+        job.brand_kit = _brand_kit_for(db, body.channel_id)
+        store.save_job(job)
         enqueue_job(job.id, str(store.root))
-        return store.get_job(job.id)  # type: ignore[return-value]
+        return job
 
     @app.get("/api/jobs", response_model=list[Job])
     def list_jobs(user: User = Depends(get_current_user)) -> list[Job]:
@@ -851,6 +883,25 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
     @app.get("/api/jobs/{job_id}", response_model=Job)
     def get_job(job_id: str, user: User = Depends(get_current_user)) -> Job:
         return owned_job(job_id, user.id)
+
+    @app.get("/api/jobs/{job_id}/storyboard")
+    def get_storyboard(job_id: str, user: User = Depends(get_current_user)) -> dict:
+        """Guion visual del job: una escena por idea narrada.
+
+        Si el job no tiene storyboard guardado (por ejemplo, un job antiguo),
+        se deriva de sus clips para no devolver un 404 vacío.
+        """
+        from .storyboard import Storyboard, build_from_clips
+
+        job = owned_job(job_id, user.id)
+        raw = store.get_storyboard(job.id)
+        if raw:
+            return Storyboard.from_dict(raw).to_dict()
+        clips = store.get_clips(job.id)
+        if not clips:
+            raise HTTPException(status_code=404, detail="El job no tiene storyboard")
+        platform = job.platform or "youtube_shorts"
+        return build_from_clips(clips, duration=job.duration or 0.0, platform=platform).to_dict()
 
     @app.get("/api/jobs/{job_id}/clips", response_model=list[Clip])
     def list_clips(job_id: str, user: User = Depends(get_current_user)) -> list[Clip]:
@@ -876,7 +927,9 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
             if source.exists():
                 exports = store.exports_dir(job.id)
                 exports.mkdir(parents=True, exist_ok=True)
-                _extract_thumbnails(source, clips, exports)
+                _extract_thumbnails(
+                    source, clips, exports, kit=parse_brand_kit(job.brand_kit)
+                )
             store.save_clips(job.id, clips)
         return clips
 
@@ -1014,7 +1067,9 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         if source.exists():
             exports = store.exports_dir(job.id)
             exports.mkdir(parents=True, exist_ok=True)
-            _extract_thumbnails(source, clips, exports)
+            _extract_thumbnails(
+                source, clips, exports, kit=parse_brand_kit(job.brand_kit)
+            )
 
         store.save_clips(job.id, clips)
         return clips
@@ -1120,7 +1175,8 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
                 from .media import extract_multiple_thumbnails
                 hook = " ".join((clip.line or clip.title).split())
                 filenames = extract_multiple_thumbnails(
-                    src, clip.start, clip.end, thumbs_dir, clip.id, text=hook
+                    src, clip.start, clip.end, thumbs_dir, clip.id, text=hook,
+                    kit=parse_brand_kit(job.brand_kit),
                 )
                 if filenames:
                     clip.thumbnails = filenames

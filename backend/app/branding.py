@@ -159,6 +159,66 @@ def generate_banner(
 # Avatar 800x800 (PIL: escudo + balón + iniciales)
 # ──────────────────────────────────────────────────────────────────────────
 
+def _hex_to_rgb(value: str, fallback: tuple[int, int, int] = (30, 58, 138)) -> tuple[int, int, int]:
+    raw = (value or "").strip().lstrip("#")
+    if len(raw) == 3:
+        raw = "".join(c * 2 for c in raw)
+    if len(raw) != 6:
+        return fallback
+    try:
+        return (int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16))
+    except ValueError:
+        return fallback
+
+
+def _mix_hex(a: str, b: str, ratio: float) -> str:
+    """Mezcla dos colores hex (`ratio` = peso de `b`)."""
+    ca = _hex_to_rgb(a)
+    cb = _hex_to_rgb(b)
+    mixed = tuple(int(ca[i] + (cb[i] - ca[i]) * ratio) for i in range(3))
+    return "#{:02X}{:02X}{:02X}".format(*mixed)
+
+
+def _draw_brand_mark(draw, cx: float, cy: float, r: float, kit, initials: str) -> None:
+    """Insignia de la marca: el logo si existe, o un disco con la inicial."""
+    if getattr(kit, "logo", None):
+        try:
+            from PIL import Image
+
+            logo = Image.open(kit.logo).convert("RGBA")
+            size = int(r * 2)
+            logo = logo.resize((size, size), Image.LANCZOS)
+            mask = Image.new("L", (size, size), 0)
+            from PIL import ImageDraw as _ID
+
+            _ID.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+            draw._image.paste(logo, (int(cx - r), int(cy - r)), mask)
+            return
+        except Exception:  # noqa: BLE001 — logo roto: se cae al disco con la inicial
+            pass
+
+    draw.ellipse(
+        (cx - r, cy - r, cx + r, cy + r),
+        fill=kit.accent, outline=kit.primary, width=max(2, int(r * 0.12)),
+    )
+    letter = (initials or "?")[0]
+    try:
+        from PIL import ImageFont
+
+        font = ImageFont.truetype(
+            _find_font() or r"C:\Windows\Fonts\arialbd.ttf", int(r * 1.1)
+        )
+    except OSError:
+        font = ImageFont.load_default()
+    bbox = draw.textbbox((0, 0), letter, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    draw.text(
+        (cx - tw / 2 - bbox[0], cy - th / 2 - bbox[1]),
+        letter, font=font, fill=kit.primary,
+    )
+
+
 def _pentagon(cx: float, cy: float, r: float, rotation_deg: float = 0.0) -> list[tuple[float, float]]:
     import math
     pts = []
@@ -203,18 +263,31 @@ def _draw_shield(draw, cx: float, cy: float, width: float, height: float, fill="
 def generate_avatar(
     out: Path,
     channel_name: str = "FUTBOL VIRAL EDITS",
+    kit=None,
 ) -> Path:
-    """Genera el avatar 800x800: escudo azul con FVE, balón y marca."""
+    """Genera el avatar 800x800: escudo con las iniciales y la marca.
+
+    Sin `kit` se mantiene el aspecto original (escudo azul, anillo dorado y
+    balón). Con un brand kit los colores salen de la marca y el balón se
+    sustituye por el logo o por una insignia con la inicial.
+    """
     from PIL import Image, ImageDraw, ImageFont
 
+    from .brand_kit import BrandKit, parse_brand_kit
+
+    kit = parse_brand_kit(kit) if kit is not None else None
+    primary = kit.primary if kit else "#1E3A8A"
+    accent = kit.accent if kit else "#FFC647"
+    text_color = kit.text if kit else "#FFFFFF"
+
     size = AVATAR_SIZE[0]
-    img = Image.new("RGB", AVATAR_SIZE, "#152C6B")
+    img = Image.new("RGB", AVATAR_SIZE, _hex_to_rgb(primary, (21, 44, 107)))
     draw = ImageDraw.Draw(img)
 
-    # degradado vertical EDGE → dark
+    # degradado vertical color principal → dark
     import math
-    top_color = (30, 58, 138)
-    bottom_color = (15, 23, 42)
+    top_color = _hex_to_rgb(primary, (30, 58, 138))
+    bottom_color = _hex_to_rgb(_mix_hex(primary, "#0F172A", 0.55), (15, 23, 42))
     for y in range(size):
         t = y / size
         r = int(top_color[0] + (bottom_color[0] - top_color[0]) * t)
@@ -223,14 +296,14 @@ def generate_avatar(
         draw.line((0, y, size, y), fill=(r, g, b))
 
     cx, cy = size / 2, size / 2
-    # anillo exterior (marca amarilla)
+    # anillo exterior (color de acento)
     ring_r = int(size * 0.46)
     draw.ellipse(
         (cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r),
-        outline="#FFC647", width=10,
+        outline=accent, width=10,
     )
     # escudo centrado
-    _draw_shield(draw, cx, cy + size * 0.02, size * 0.62, size * 0.62)
+    _draw_shield(draw, cx, cy + size * 0.02, size * 0.62, size * 0.62, fill=primary, outline=accent)
     # iniciales
     initials = "FVE"
     if channel_name.strip():
@@ -246,10 +319,14 @@ def generate_avatar(
     th = bbox[3] - bbox[1]
     draw.text(
         (cx - tw / 2 - bbox[0], cy - size * 0.10 - th / 2 - bbox[1]),
-        initials, font=font, fill="#FFFFFF",
+        initials, font=font, fill=text_color,
     )
-    # balón debajo de las iniciales
-    _draw_soccer_ball(draw, cx, cy + size * 0.24, size * 0.13)
+    if kit is None:
+        # balón debajo de las iniciales (aspecto original)
+        _draw_soccer_ball(draw, cx, cy + size * 0.24, size * 0.13)
+    else:
+        # insignia de la marca: el logo si lo hay, o un disco con la inicial
+        _draw_brand_mark(draw, cx, cy + size * 0.24, size * 0.13, kit, initials)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out, format="PNG")
@@ -261,13 +338,14 @@ def generate_channel_assets(
     channel_name: str = "FUTBOL VIRAL EDITS",
     tagline: str = "Resúmenes virales de fútbol",
     background_url: str | None = None,
+    kit=None,
 ) -> dict:
     """Genera banner.jpg y avatar.png en `out_dir`. Devuelve metadatos."""
     out_dir.mkdir(parents=True, exist_ok=True)
     banner = generate_banner(
         out_dir / "banner.jpg", channel_name, tagline, background_url
     )
-    avatar = generate_avatar(out_dir / "avatar.png", channel_name)
+    avatar = generate_avatar(out_dir / "avatar.png", channel_name, kit=kit)
 
     from datetime import datetime, timezone
     return {

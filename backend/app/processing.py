@@ -13,8 +13,10 @@ logger = logging.getLogger(__name__)
 from .llm_scorer import build_clip_selector, select_clips_safely
 from .media import cut_clip, extract_best_thumbnail, extract_multiple_thumbnails, probe_duration
 from .models import Clip
+from .brand_kit import BrandKit, parse_brand_kit
 from .scorer import TOP_N, _limits_for
 from .storage import JobStore
+from .storyboard import build_from_clips
 from .viral import build_metadata_generator, generate_clip_metadata
 from .youtube import download_youtube
 
@@ -67,7 +69,8 @@ async def _ensure_source(job, store: JobStore):
         tmp = job_dir / "ai_tmp"
         try:
             await asyncio.to_thread(
-                ai_generate.generate_ai_video, meta, meta_path, source, tmp
+                ai_generate.generate_ai_video, meta, meta_path, source, tmp,
+                store.root,
             )
         except ai_generate.ScriptGenerationError:
             # Sin guion no hay video: antes caía a un guion determinístico que
@@ -112,11 +115,15 @@ def _cleanup_ai_tmp(tmp: Path) -> None:
     logger.info("temporales de render eliminados: %.1f MB", total / 1e6)
 
 
-def _extract_thumbnails(source: Path, clips: list[Clip], exports_dir: Path) -> None:
+def _extract_thumbnails(
+    source: Path, clips: list[Clip], exports_dir: Path,
+    kit: "BrandKit | None" = None,
+) -> None:
     """Extract the best thumbnail frame from each clip based on visual variance.
 
     Se escriben en el subdirectorio `thumbs/` del job (el endpoint `/thumb`
     sirve desde ahí); `exports_dir` solo marca la base del job para derivarlo.
+    `kit` es el brand kit de la marca: sin kit se mantiene el aspecto actual.
     """
     thumbs_dir = exports_dir.parent / "thumbs"
     thumbs_dir.mkdir(parents=True, exist_ok=True)
@@ -130,7 +137,7 @@ def _extract_thumbnails(source: Path, clips: list[Clip], exports_dir: Path) -> N
             hook = " ".join((clip.line or clip.title).split())
             options = extract_multiple_thumbnails(
                 source, clip.start, clip.end, thumbs_dir, clip.id,
-                count=5, text=hook,
+                count=5, text=hook, kit=kit,
             )
             if options:
                 clip.thumbnails = options
@@ -237,8 +244,13 @@ async def run_job(job_id: str, store: JobStore, transcriber, selector=None) -> N
                     clip.export_platform = platform
                 except Exception:
                     logger.warning("export del clip %s falló", clip.id)
-            _extract_thumbnails(source, clips, exports)
+            _extract_thumbnails(source, clips, exports, kit=parse_brand_kit(job.brand_kit))
             store.save_clips(job_id, clips)
+
+            # El storyboard del guion generado: una escena por oración.
+            board = script_info.get("storyboard")
+            if isinstance(board, dict) and board.get("scenes"):
+                store.save_storyboard(job.id, board)
 
             job.transcriber = "ai_generate"
             job.scorer = "ai_generate"
@@ -308,8 +320,15 @@ async def run_job(job_id: str, store: JobStore, transcriber, selector=None) -> N
             store.save_job(job)
             exports = store.exports_dir(job.id)
             exports.mkdir(parents=True, exist_ok=True)
-            _extract_thumbnails(source, clips, exports)
+            _extract_thumbnails(source, clips, exports, kit=parse_brand_kit(job.brand_kit))
             store.save_clips(job_id, clips)
+
+            # Un job de subida no tiene guion: su storyboard se deriva de los
+            # clips (cada clip es una escena).
+            store.save_storyboard(
+                job.id,
+                build_from_clips(clips, duration=duration, platform=platform).to_dict(),
+            )
 
             job.transcriber = "colab-whisper" if colab_transcription else transcriber.name
             job.scorer = selector.name
@@ -339,6 +358,23 @@ def _export_mode_for(job: Job, platform: str) -> str:
 
 
 _HORIZONTAL_PLATFORMS = frozenset({"youtube", "otros"})
+
+
+def _silence_options() -> dict:
+    """Ajustes de eliminación de silencios para los exports.
+
+    `EDGETAPE_REMOVE_SILENCE=0` deja el clip tal cual (corte lineal). Por
+    defecto se quitan los huecos de silencio de más de
+    `EDGETAPE_MIN_SILENCE` segundos: es lo que separa un clip publicable de
+    uno con pausas muertas.
+    """
+    if os.environ.get("EDGETAPE_REMOVE_SILENCE", "1") == "0":
+        return {}
+    return {
+        "remove_silence": True,
+        "silence_threshold_db": float(os.environ.get("EDGETAPE_SILENCE_THRESHOLD_DB", "-30")),
+        "min_silence": float(os.environ.get("EDGETAPE_MIN_SILENCE", "1.5")),
+    }
 
 
 async def export_clip(
@@ -387,6 +423,7 @@ async def export_clip(
     await asyncio.to_thread(
         cut_clip, store.source_path(job_id), clip.start, end, out, mode,
         caption=clip.line or clip.script,
+        **_silence_options(),
     )
     return store.update_clip(
         job_id, clip_id, exported=True, export_name=out.name, export_platform=target,
