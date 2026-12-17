@@ -38,6 +38,7 @@ El motor escribe en el perfil del usuario (nada en el repo):
 | Dato | Ruta (Windows) |
 |---|---|
 | Media (jobs, exports, miniaturas) | `%APPDATA%/edgetape-desktop/storage` |
+| Ajustes del modelo de lenguaje | `%APPDATA%/edgetape-desktop/storage/llm.json` |
 | Base de datos (SQLite) | `%APPDATA%/edgetape-desktop/edgetape.db` |
 | Secreto de la app (cifrado con `safeStorage`) | `%APPDATA%/edgetape-desktop/secret.bin` |
 
@@ -56,6 +57,21 @@ hasta registrar el URI con ese puerto.
 
 La pantalla **Cuentas → Vincular cuenta** muestra el `redirect_uri` exacto que
 usa el backend (`GET /api/oauth/redirects`) para que se copie tal cual.
+
+### Modelo de lenguaje (sin `.env`)
+
+El instalable nunca lleva secretos, así que el motor arranca **sin modelo de
+lenguaje**: sin él no se puede escribir el guion y los videos con IA fallan.
+
+Se configura desde la UI: **Cuentas → Modelo de lenguaje** (o desde el aviso
+que sale en la pestaña **IA** de la pantalla de producción). Elegís proveedor
+(Groq, NVIDIA NIM, Ollama local u OpenAI-compatible), modelo, endpoint y clave.
+Queda guardado en `%APPDATA%/edgetape-desktop/storage/llm.json`; la clave nunca
+se devuelve por la API (solo se informa si hay alguna).
+
+En un servidor el `.env` sigue mandando (`EDGETAPE_LLM_*`,
+`EDGETAPE_GROQ_API_KEY`, `EDGETAPE_NIM_API_KEY`, `EDGETAPE_OLLAMA_URL`): si
+guardás algo en la UI, lo guardado en la app tiene prioridad.
 
 ## Build del frontend
 

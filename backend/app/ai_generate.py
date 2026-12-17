@@ -34,6 +34,7 @@ from pathlib import Path
 
 import httpx
 
+from . import llm_config
 from . import materials
 from . import storyboard
 from . import videogen
@@ -163,8 +164,24 @@ _DEFAULT_MAX_TOKENS = 4096
 _MAX_TOKENS_CEILING = 2048
 
 
-def _llm_endpoint() -> tuple[str, str, dict[str, str]] | None:
-    """(url, modelo, headers) del LLM configurado, o None si no hay ninguno."""
+def _llm_endpoint(storage_root: Path | str | None = None) -> tuple[str, str, dict[str, str]] | None:
+    """(url, modelo, headers) del LLM configurado, o None si no hay ninguno.
+
+    Primero manda lo que el usuario guardó desde la app (`<storage>/llm.json`):
+    la app de escritorio no lleva `.env`, así que sin eso no hay guion. Si no
+    hay nada guardado, se usa el entorno como antes.
+    """
+    settings = llm_config.load_file(storage_root)
+    if settings.configured:
+        if settings.provider == "ollama":
+            # Ollama habla el dialecto OpenAI en `/v1/chat/completions`.
+            base = (settings.ollama_url or settings.base_url).rstrip("/")
+            return f"{base}/v1/chat/completions", settings.model, {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json"}
+        if settings.api_key:
+            headers["Authorization"] = f"Bearer {settings.api_key}"
+        return f"{settings.base_url.rstrip('/')}/chat/completions", settings.model, headers
+
     groq_key = os.environ.get("EDGETAPE_GROQ_API_KEY")
     llm_base = os.environ.get("EDGETAPE_LLM_BASE_URL")
     llm_model = os.environ.get("EDGETAPE_LLM_MODEL")
@@ -197,6 +214,7 @@ def _complete(
     user: str,
     timeout: float = 60.0,
     max_tokens: int | None = None,
+    storage_root: Path | str | None = None,
 ) -> str:
     """Chat OpenAI-compatible reutilizando la config del repo.
 
@@ -215,11 +233,12 @@ def _complete(
     Levanta `ScriptGenerationError` si no hay credenciales o si el LLM no
     entrega contenido.
     """
-    endpoint = _llm_endpoint()
+    endpoint = _llm_endpoint(storage_root)
     if endpoint is None:
         raise ScriptGenerationError(
             "no hay LLM configurado: define EDGETAPE_LLM_BASE_URL + EDGETAPE_LLM_MODEL "
-            "(o EDGETAPE_GROQ_API_KEY) para escribir el guion"
+            "(o EDGETAPE_GROQ_API_KEY) para escribir el guion, o configúralo desde "
+            "Cuentas → Modelo de lenguaje en la app"
         )
     url, model, headers = endpoint
     wants_reasoning = any(tag in model.lower() for tag in _REASONING_MODELS)
@@ -319,13 +338,13 @@ def _topic_min_coverage() -> float:
         return _TOPIC_MIN_COVERAGE
 
 
-def _topic_plan(prompt: str) -> dict:
+def _topic_plan(prompt: str, storage_root: Path | str | None = None) -> dict:
     """Entidades/hechos del tema. Si el LLM falla, heurística sin red."""
     if os.environ.get("EDGETAPE_TOPIC_PLAN", "1") == "0":
         return _topic_plan_fallback(prompt)
     try:
         raw = _complete(_TOPIC_SYSTEM, _TOPIC_PROMPT.format(prompt=prompt),
-                        timeout=45.0, max_tokens=700)
+                        timeout=45.0, max_tokens=700, storage_root=storage_root)
         data = _loads_lenient(raw)
         entities = [str(e).strip() for e in (data.get("entities") or []) if str(e).strip()]
         facts = [str(f).strip() for f in (data.get("facts") or []) if str(f).strip()]
@@ -352,6 +371,7 @@ def _topic_plan_fallback(prompt: str) -> dict:
 
 def _verify_topic(
     prompt: str, script: str, entities: list[str], duration: float | None = None,
+    storage_root: Path | str | None = None,
 ) -> dict:
     """Puntúa cuánto cubre el guion el tema y qué falta. Nunca lanza."""
     if os.environ.get("EDGETAPE_TOPIC_QA", "1") == "0":
@@ -373,6 +393,7 @@ def _verify_topic(
             ),
             timeout=45.0,
             max_tokens=600,
+            storage_root=storage_root,
         )
         data = _loads_lenient(raw)
         coverage = float(data.get("coverage", 0.0))
@@ -667,6 +688,7 @@ def _ask_block(
     block_index: int, nblocks: int, words: int, total_words: int,
     scene_words: int, prev_sentences: list[str], prev_queries: list[str],
     context: str = "",
+    storage_root: Path | str | None = None,
 ) -> tuple[dict, list[str], list[str], list[dict]]:
     """Pide un bloque de escenas al LLM.
 
@@ -720,6 +742,7 @@ def _ask_block(
         try:
             content = _complete(
                 _SCRIPT_SYSTEM, user, timeout=90.0, max_tokens=_block_budget(words),
+                storage_root=storage_root,
             )
             candidate = _parse_script_json(content)
         except ValueError as exc:
@@ -776,6 +799,7 @@ def _ask_block(
 def write_script(
     prompt: str, duration: float, style: str, platform: str,
     _tried_retry: bool = False,
+    storage_root: Path | str | None = None,
 ) -> dict:
     """Guion del LLM para el prompt, por bloques de escenas.
 
@@ -800,7 +824,7 @@ def write_script(
     spans = _scene_blocks(nscenes)
     nblocks = len(spans)
 
-    topic = _topic_plan(prompt)
+    topic = _topic_plan(prompt, storage_root=storage_root)
     context_lines: list[str] = []
     if topic.get("entities"):
         context_lines.append("Entidades del tema: " + ", ".join(topic["entities"]))
@@ -822,6 +846,7 @@ def write_script(
                 prompt, style, pname, nscenes, span, i, nblocks,
                 block_words, total_words, scene_words, sentences, queries,
                 context=context,
+                storage_root=storage_root,
             )
         except ScriptGenerationError as exc:
             # Decisión de diseño: un bloque ilegible NO tira el guion entero.
@@ -874,7 +899,7 @@ def write_script(
         or (entities[0] if entities else "")
     )
     queries = _anchor_queries(queries, visual_subject)
-    check = _verify_topic(prompt, script, entities, duration)
+    check = _verify_topic(prompt, script, entities, duration, storage_root=storage_root)
     coverage = float(check.get("coverage", 1.0))
     if coverage < _topic_min_coverage():
         msg = (
@@ -883,7 +908,10 @@ def write_script(
         )
         if not _tried_retry and duration <= 180:
             logger.warning("%s; regenerando el guion una vez", msg)
-            return write_script(prompt, duration, style, platform, _tried_retry=True)
+            return write_script(
+                prompt, duration, style, platform, _tried_retry=True,
+                storage_root=storage_root,
+            )
         warnings.append(msg)
         logger.warning("%s; se publica con aviso", msg)
 
@@ -2374,7 +2402,9 @@ def generate_ai_video(
     style = meta.get("style") or "professional"
     voice = meta.get("voice")
 
-    script_info = write_script(prompt, duration, style, platform)
+    script_info = write_script(
+        prompt, duration, style, platform, storage_root=cache_root
+    )
     script_text = script_info["script"]
     logger.info("guion para IA (%.0fs): %d caracteres, %d escenas",
                 duration, len(script_text), len(script_info["sentences"]))
