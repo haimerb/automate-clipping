@@ -477,6 +477,13 @@ export function deleteLlmSettings(): Promise<LlmSettings> {
   return request<LlmSettings>("/api/settings/llm", { method: "DELETE" });
 }
 
+/** Prueba mínima del modelo configurado: devuelve el error real del proveedor. */
+export function testLlmSettings(): Promise<{ ok: boolean; message: string }> {
+  return request<{ ok: boolean; message: string }>("/api/settings/llm/test", {
+    method: "POST",
+  });
+}
+
 export function getBranding(): Promise<BrandingInfo> {
   return request<BrandingInfo>("/api/channel/branding");
 }

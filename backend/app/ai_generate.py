@@ -175,12 +175,13 @@ def _llm_endpoint(storage_root: Path | str | None = None) -> tuple[str, str, dic
     if settings.configured:
         if settings.provider == "ollama":
             # Ollama habla el dialecto OpenAI en `/v1/chat/completions`.
-            base = (settings.ollama_url or settings.base_url).rstrip("/")
+            base = llm_config.normalize_base_url(settings.ollama_url or settings.base_url)
             return f"{base}/v1/chat/completions", settings.model, {"Content-Type": "application/json"}
         headers = {"Content-Type": "application/json"}
         if settings.api_key:
             headers["Authorization"] = f"Bearer {settings.api_key}"
-        return f"{settings.base_url.rstrip('/')}/chat/completions", settings.model, headers
+        base = llm_config.normalize_base_url(settings.base_url)
+        return f"{base}/chat/completions", settings.model, headers
 
     groq_key = os.environ.get("EDGETAPE_GROQ_API_KEY")
     llm_base = os.environ.get("EDGETAPE_LLM_BASE_URL")
@@ -263,6 +264,15 @@ def _complete(
                 logger.warning("LLM 429 en guion — retry %d en %.1fs", attempt + 1, wait)
                 time.sleep(wait)
                 continue
+            if resp.status_code in (500, 502, 503, 504):
+                # El free tier de NIM se satura (503 Overloaded) y los gateways
+                # tiran 502/504: son errores transitorios, no del prompt.
+                wait = min(2 * (2 ** attempt), 10) + random.random()
+                logger.warning(
+                    "LLM %d en guion — retry %d en %.1fs", resp.status_code, attempt + 1, wait
+                )
+                time.sleep(wait)
+                continue
             if resp.status_code == 400 and "reasoning_effort" in payload:
                 # endpoint OpenAI-compatible que no conoce el param: sin reintentar
                 logger.info("el endpoint no acepta reasoning_effort; reintentando sin él")
@@ -292,6 +302,27 @@ def _complete(
                     continue
             break
     raise ScriptGenerationError(f"el LLM no devolvió guion ({last_error})")
+
+
+def probe_llm(storage_root: Path | str | None = None) -> tuple[bool, str]:
+    """Prueba mínima del LLM configurado: (ok, mensaje).
+
+    No escribe guion ni toca el pipeline: es el botón "Probar" de la UI, para
+    ver el error real (404 de modelo, 401, URL mal) sin fallar un job.
+    """
+    endpoint = _llm_endpoint(storage_root)
+    if endpoint is None:
+        return False, "no hay LLM configurado"
+    url, model, headers = endpoint
+    payload = {"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 8}
+    try:
+        with httpx.Client(timeout=30.0) as client:
+            resp = client.post(url, json=payload, headers=headers)
+    except Exception as exc:  # noqa: BLE001 — el probe nunca lanza
+        return False, f"no se pudo conectar: {exc}"
+    if resp.status_code >= 400:
+        return False, f"HTTP {resp.status_code}: {resp.text[:200]}"
+    return True, f"{model} respondió"
 
 
 def _scene_count(duration: float) -> int:

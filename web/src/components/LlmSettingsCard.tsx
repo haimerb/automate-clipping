@@ -14,7 +14,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { deleteLlmSettings, getLlmSettings, putLlmSettings } from "../api";
+import { deleteLlmSettings, getLlmSettings, putLlmSettings, testLlmSettings } from "../api";
 import type { LlmSettings } from "../api";
 import { EDGE, MONO, SURFACE } from "../theme";
 import { useToast } from "./ToastContext";
@@ -31,6 +31,22 @@ const PROVIDER_HELP: Record<string, string> = {
   nvidia: "La clave se crea gratis en build.nvidia.com (NVIDIA API Catalog).",
   ollama: "Ollama corre en tu máquina: instalalo y bajá un modelo (ollama pull qwen2.5-coder:7b).",
   openai: "Sirve para api.openai.com o para cualquier endpoint compatible con OpenAI.",
+};
+
+/** El endpoint es la base: la app le agrega `/chat/completions`. */
+const ENDPOINT_HINT: Record<string, string> = {
+  groq: "https://api.groq.com/openai/v1",
+  nvidia: "https://integrate.api.nvidia.com/v1",
+  openai: "https://api.openai.com/v1",
+  ollama: "http://localhost:11434",
+};
+
+/** El id del modelo es el completo del proveedor (NVIDIA lleva prefijo). */
+const MODEL_HINT: Record<string, string> = {
+  groq: "openai/gpt-oss-20b",
+  nvidia: "moonshotai/kimi-k3.1-pro",
+  ollama: "qwen2.5-coder:7b",
+  openai: "gpt-4o-mini",
 };
 
 interface Props {
@@ -50,6 +66,7 @@ export default function LlmSettingsCard({ compact = false, onSaved }: Props) {
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [probe, setProbe] = useState<{ ok: boolean; message: string } | null>(null);
 
   function apply(next: LlmSettings) {
     setSettings(next);
@@ -58,6 +75,7 @@ export default function LlmSettingsCard({ compact = false, onSaved }: Props) {
     setBaseUrl(next.base_url);
     setOllamaUrl(next.ollama_url);
     setApiKey("");
+    setProbe(null);
   }
 
   useEffect(() => {
@@ -126,6 +144,23 @@ export default function LlmSettingsCard({ compact = false, onSaved }: Props) {
     }
   }
 
+  async function onTest() {
+    setBusy(true);
+    setError(null);
+    setProbe(null);
+    try {
+      const result = await testLlmSettings();
+      setProbe(result);
+      toast.success(result.message);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "No se pudo probar el modelo";
+      setProbe({ ok: false, message });
+      toast.error(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const configured = settings?.configured ?? false;
   const isOllama = provider === "ollama";
 
@@ -161,6 +196,11 @@ export default function LlmSettingsCard({ compact = false, onSaved }: Props) {
           {error}
         </Alert>
       )}
+      {probe && (
+        <Alert severity={probe.ok ? "success" : "error"} sx={{ mt: 2 }}>
+          {probe.message}
+        </Alert>
+      )}
 
       <Box component="form" onSubmit={onSubmit} sx={{ mt: 2 }}>
         <Box
@@ -184,11 +224,12 @@ export default function LlmSettingsCard({ compact = false, onSaved }: Props) {
           <TextField
             size="small"
             label="Modelo"
-            placeholder="openai/gpt-oss-20b"
+            placeholder={MODEL_HINT[provider] ?? "openai/gpt-oss-20b"}
             value={model}
             onChange={(e) => setModel(e.target.value)}
             disabled={busy}
             slotProps={{ htmlInput: { spellCheck: false } }}
+            helperText="El id exacto del modelo. En NVIDIA lleva prefijo (moonshotai/kimi-k3.1-pro)."
           />
           {isOllama ? (
             <TextField
@@ -207,11 +248,12 @@ export default function LlmSettingsCard({ compact = false, onSaved }: Props) {
             <TextField
               size="small"
               label="Endpoint"
-              placeholder="https://api.groq.com/openai/v1"
+              placeholder={ENDPOINT_HINT[provider] ?? "https://api.openai.com/v1"}
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               disabled={busy}
               slotProps={{ htmlInput: { spellCheck: false } }}
+              helperText="La base, sin /chat/completions: la app la agrega sola."
             />
           )}
           {!isOllama && (
@@ -244,6 +286,18 @@ export default function LlmSettingsCard({ compact = false, onSaved }: Props) {
         <Stack direction="row" spacing={1.5} sx={{ mt: 2, alignItems: "center" }}>
           <Button variant="contained" type="submit" disabled={busy || !provider}>
             Guardar
+          </Button>
+          <Button
+            size="small"
+            onClick={() => void onTest()}
+            disabled={busy || !configured}
+            title={
+              configured
+                ? "Manda una request mínima al modelo configurado"
+                : "Primero guardá la configuración"
+            }
+          >
+            Probar
           </Button>
           {settings?.source === "app" && (
             <Button size="small" onClick={() => void onReset()} disabled={busy}>

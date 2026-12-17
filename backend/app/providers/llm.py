@@ -134,6 +134,14 @@ class OpenAICompatibleProvider:
                         logger.warning("%s 429 — retry %d in %.1fs", self.name, attempt + 1, wait)
                         time.sleep(wait)
                         continue
+                    if resp.status_code in (500, 502, 503, 504):
+                        # Saturación del free tier (NIM 503 Overloaded) o gateway.
+                        wait = min(2 * (2**attempt), 10) + random.random()
+                        logger.warning(
+                            "%s %d — retry %d in %.1fs", self.name, resp.status_code, attempt + 1, wait
+                        )
+                        time.sleep(wait)
+                        continue
                     if resp.status_code == 400:
                         logger.warning(
                             "%s 400 con %s: %s", self.name, model, resp.text[:200]
@@ -473,6 +481,7 @@ def _provider_from_settings(settings: llm_config.LLMSettings) -> LLMProvider | N
         return OllamaProvider(model=settings.model or None, base_url=base_url)
     if not settings.model or not settings.base_url:
         return None
+    base_url = llm_config.normalize_base_url(settings.base_url)
     fallback: tuple[str, ...] = ()
     if provider == "groq":
         fallback = tuple(
@@ -491,7 +500,7 @@ def _provider_from_settings(settings: llm_config.LLMSettings) -> LLMProvider | N
     return OpenAICompatibleProvider(
         name=provider,
         model=settings.model,
-        base_url=settings.base_url,
+        base_url=base_url,
         api_key=settings.api_key or None,
         fallback_models=fallback,
     )
