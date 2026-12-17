@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -69,6 +70,45 @@ def test_clear_removes_the_file(tmp_path: Path) -> None:
 def test_unknown_provider_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         llm_config.save(tmp_path, provider="inventado")
+
+
+# ── el endpoint se normaliza ──────────────────────────────────
+
+
+def test_base_url_drops_the_chat_suffix(tmp_path: Path) -> None:
+    saved = llm_config.save(
+        tmp_path,
+        provider="nvidia",
+        base_url="https://integrate.api.nvidia.com/v1/chat/completions",
+    )
+    assert saved.base_url == "https://integrate.api.nvidia.com/v1"
+
+
+def test_base_url_drops_trailing_slashes(tmp_path: Path) -> None:
+    saved = llm_config.save(tmp_path, provider="groq", base_url="https://api.groq.com/openai/v1/")
+    assert saved.base_url == "https://api.groq.com/openai/v1"
+
+
+def test_an_already_saved_endpoint_is_fixed_on_read(tmp_path: Path) -> None:
+    """Un archivo guardado con la URL completa se arregla solo al leerlo."""
+    root = tmp_path / "storage"
+    root.mkdir(parents=True)
+    (root / llm_config.SETTINGS_FILE).write_text(
+        json.dumps(
+            {
+                "provider": "nvidia",
+                "base_url": "https://integrate.api.nvidia.com/v1/chat/completions",
+                "model": "moonshotai/kimi-k3.1-pro",
+                "api_key": "k",
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = llm_config.load_file(root)
+    assert settings.base_url == "https://integrate.api.nvidia.com/v1"
+    url, model, _ = ai_generate._llm_endpoint(root)
+    assert url == "https://integrate.api.nvidia.com/v1/chat/completions"
+    assert model == "moonshotai/kimi-k3.1-pro"
 
 
 # ── la API ────────────────────────────────────────────────────
@@ -168,3 +208,72 @@ def test_script_endpoint_for_ollama_uses_the_openai_dialect(tmp_path: Path) -> N
     assert url == "http://localhost:11434/v1/chat/completions"
     assert model == "qwen2.5-coder:7b"
     assert "Authorization" not in headers
+
+
+# ── el probe y los reintentos ────────────────────────────────
+
+
+def test_probe_reports_the_provider_error(tmp_path: Path) -> None:
+    root = tmp_path / "storage"
+    llm_config.save(
+        root,
+        provider="nvidia",
+        base_url="https://integrate.api.nvidia.com/v1",
+        model="moonshotai/kimi-k3.1-pro",
+        api_key="k",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/chat/completions"
+        return httpx.Response(404, text="404 page not found")
+
+    transport = httpx.MockTransport(handler)
+    original = httpx.Client
+
+    def patched(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        kwargs["transport"] = transport
+        return original(*args, **kwargs)
+
+    httpx.Client = patched  # type: ignore[assignment]
+    try:
+        ok, message = ai_generate.probe_llm(root)
+    finally:
+        httpx.Client = original  # type: ignore[assignment]
+    assert ok is False
+    assert "404" in message
+
+
+def test_the_script_retries_when_the_provider_is_overloaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un 503 del free tier (NIM saturado) se reintenta, no tumba el job."""
+    root = tmp_path / "storage"
+    llm_config.save(
+        root,
+        provider="nvidia",
+        base_url="https://integrate.api.nvidia.com/v1",
+        model="moonshotai/kimi-k3.1-pro",
+        api_key="k",
+    )
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(503, json={"code": "Overloaded"})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "guion ok"}, "finish_reason": "stop"}]}
+        )
+
+    transport = httpx.MockTransport(handler)
+    original = httpx.Client
+
+    def patched(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        kwargs["transport"] = transport
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", patched)
+    monkeypatch.setattr(ai_generate.time, "sleep", lambda _s: None)
+    content = ai_generate._complete("sistema", "usuario", storage_root=root)
+    assert content == "guion ok"
+    assert calls["n"] == 2

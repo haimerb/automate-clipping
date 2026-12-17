@@ -33,9 +33,28 @@ DEFAULT_BASE_URL = {
 
 SETTINGS_FILE = "llm.json"
 
+# La app arma `<base>/chat/completions`. Si el usuario pega la URL completa
+# (como aparece en la documentación de NVIDIA o Groq) hay que quitar el
+# sufijo: si no, el backend pide `/chat/completions/chat/completions` y el
+# proveedor responde 404.
+_CHAT_SUFFIXES = ("/chat/completions", "/completions", "/api/chat")
+
 # Proveedores remotos que necesitan clave sí o sí. Ollama es local y no lleva
 # clave; `openai` puede apuntar a un endpoint propio sin autenticación.
 _KEY_REQUIRED = ("groq", "nvidia")
+
+
+def normalize_base_url(url: str) -> str:
+    """Deja el endpoint en su forma base: sin barra final y sin el sufijo del chat."""
+    base = (url or "").strip().rstrip("/")
+    changed = True
+    while changed:
+        changed = False
+        for suffix in _CHAT_SUFFIXES:
+            if base.lower().endswith(suffix):
+                base = base[: -len(suffix)].rstrip("/")
+                changed = True
+    return base
 
 
 @dataclass
@@ -141,10 +160,10 @@ def load_file(root: str | Path | None = None) -> LLMSettings:
     provider = str(raw.get("provider") or "").strip().lower()
     settings = LLMSettings(
         provider=provider if provider in PROVIDERS else "",
-        base_url=str(raw.get("base_url") or "").strip(),
+        base_url=normalize_base_url(str(raw.get("base_url") or "")),
         model=str(raw.get("model") or "").strip(),
         api_key=str(raw.get("api_key") or "").strip(),
-        ollama_url=str(raw.get("ollama_url") or "").strip(),
+        ollama_url=normalize_base_url(str(raw.get("ollama_url") or "")),
     )
     if not settings.provider and settings.base_url and settings.model:
         settings.provider = "openai"
@@ -193,6 +212,9 @@ def save(root: str | Path | None = None, **values) -> LLMSettings:
     base_url = _pick(values.get("base_url"), current.base_url)
     model = _pick(values.get("model"), current.model)
     ollama_url = _pick(values.get("ollama_url"), current.ollama_url)
+    # El endpoint se guarda en su forma base: la app le agrega `/chat/completions`.
+    base_url = normalize_base_url(base_url)
+    ollama_url = normalize_base_url(ollama_url)
 
     api_key = values.get("api_key", None)
     provider_changed = provider != current.provider

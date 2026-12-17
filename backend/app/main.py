@@ -662,6 +662,18 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
         llm_config.clear(store.root)
         return _llm_payload()
 
+    @app.post("/api/settings/llm/test")
+    def test_llm_settings(user: User = Depends(get_current_user)) -> dict:
+        """Prueba mínima del modelo configurado, sin generar guion.
+
+        Devuelve el error real del proveedor (404 de modelo, 401, URL mal) para
+        que el usuario no descubra el problema recién cuando falla un job.
+        """
+        ok, message = aigen.probe_llm(store.root)
+        if not ok:
+            raise HTTPException(status_code=400, detail=message)
+        return {"ok": True, "message": message}
+
     # ── publicación real en YouTube ──────────────────
 
     @app.get("/api/oauth/redirects")
