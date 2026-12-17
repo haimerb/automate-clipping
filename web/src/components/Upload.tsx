@@ -38,10 +38,12 @@ import {
   generateVideo,
   getJob,
   getMusicTracks,
+  getLlmSettings,
 } from "../api";
-import type { Job, LinkedAccount } from "../api";
+import type { Job, LinkedAccount, LlmSettings } from "../api";
 import { EDGE, MARK, MONO, ON_ACCENT } from "../theme";
 import PipelineProgress from "./PipelineProgress";
+import LlmSettingsCard from "./LlmSettingsCard";
 
 interface Props {
   onReady: (job: Job) => void;
@@ -141,6 +143,7 @@ export default function Upload({
   const [autoPublish, setAutoPublish] = useState(false);
   const [accountId, setAccountId] = useState("");
   const [accounts, setAccounts] = useState<LinkedAccount[]>([]);
+  const [llm, setLlm] = useState<LlmSettings | null>(null);
 
   useEffect(() => {
     listJobs()
@@ -152,6 +155,9 @@ export default function Upload({
     getMusicTracks()
       .then((r) => setMusicTracks(r.tracks))
       .catch(() => setMusicTracks([]));
+    getLlmSettings()
+      .then(setLlm)
+      .catch(() => setLlm(null));
   }, []);
 
   // El job sigue vivo en el servidor tras recargar la página: se retoma aquí.
@@ -327,6 +333,18 @@ export default function Upload({
               que elijas. Todo por plataforma: vertical para Shorts/TikTok/Reels, horizontal para YouTube.
             </Typography>
 
+            {llm && !llm.configured && (
+              <Alert severity="warning" sx={{ mb: 2 }}>
+                No hay modelo de lenguaje configurado: sin él no se puede escribir el guion y la
+                generación falla. Configuralo acá o desde Cuentas.
+              </Alert>
+            )}
+            {llm && !llm.configured && (
+              <Box sx={{ mb: 3 }}>
+                <LlmSettingsCard compact onSaved={setLlm} />
+              </Box>
+            )}
+
             <TextField
               fullWidth
               multiline
@@ -479,7 +497,12 @@ export default function Upload({
               <Button
                 variant="contained"
                 type="submit"
-                disabled={busy || !prompt.trim() || (autoPublish && !accountId)}
+                disabled={
+                  busy ||
+                  !prompt.trim() ||
+                  (autoPublish && !accountId) ||
+                  (llm !== null && !llm.configured)
+                }
                 sx={{ minWidth: 180 }}
               >
                 {busy ? (job && job.status !== "done" ? statusLabel : "Procesando…") : "Generar video"}

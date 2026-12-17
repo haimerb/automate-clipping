@@ -35,6 +35,7 @@ import { EDGE, MARK, MONO, ON_ACCENT, SURFACE } from "../theme";
 import ConfirmDialog from "./ConfirmDialog";
 import Branding from "./Branding";
 import BrandKitEditor from "./BrandKitEditor";
+import LlmSettingsCard from "./LlmSettingsCard";
 import { useToast } from "./ToastContext";
 
 const EMPTY: AccountInput = {
@@ -302,6 +303,10 @@ export default function Accounts({
             {error}
           </Alert>
         )}
+
+        <Box sx={{ mt: 3 }}>
+          <LlmSettingsCard />
+        </Box>
 
         {loading ? (
           <Grid container spacing={3} sx={{ mt: 1 }}>

@@ -24,6 +24,7 @@ from .auth import (
     verify_password,
 )
 from . import ai_generate as aigen
+from . import llm_config
 from .api_v1 import router as api_v1_router
 from .brand_kit import parse_brand_kit
 from .db import get_db, init_db
@@ -98,6 +99,20 @@ class YoutubeRequest(BaseModel):
     url: str
     # Canal del work context: define el brand kit del job (miniaturas).
     channel_id: str | None = None
+
+
+class LLMSettingsIn(BaseModel):
+    """Ajustes del LLM que llegan desde la UI.
+
+    `api_key` a `None` conserva la clave ya guardada; una cadena vacía la
+    borra. La clave nunca vuelve por la API: solo se informa si hay alguna.
+    """
+
+    provider: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+    ollama_url: str | None = None
 
 
 def _brand_kit_for(db, channel_id: str | None) -> dict:
@@ -599,6 +614,53 @@ def create_app(storage_root: str | Path | None = None, transcriber=None, selecto
     def music_tracks(user: User = Depends(get_current_user)) -> dict:
         """Pistas de fondo disponibles para el generador (mp3/m4a/wav/ogg)."""
         return {"tracks": aigen.list_music_tracks()}
+
+    # ── LLM configurable desde la app ────────────────────
+
+    def _llm_payload() -> dict:
+        """Estado del LLM para la UI. La clave nunca sale de acá."""
+        saved = llm_config.load_file(store.root)
+        settings = llm_config.load(store.root)
+        return {
+            **settings.public(),
+            "providers": list(llm_config.PROVIDERS),
+            "defaults": dict(llm_config.DEFAULT_MODEL),
+            "default_base_urls": dict(llm_config.DEFAULT_BASE_URL),
+            "source": "app" if saved.provider else "env",
+        }
+
+    @app.get("/api/settings/llm")
+    def llm_settings(user: User = Depends(get_current_user)) -> dict:
+        """Proveedor, modelo y endpoint del LLM, y si hay clave guardada.
+
+        La app de escritorio no lleva `.env`, así que sin esto no hay guion:
+        el ajuste vive en `<storage>/llm.json` y se edita desde la UI.
+        """
+        return _llm_payload()
+
+    @app.put("/api/settings/llm")
+    def update_llm_settings(
+        body: LLMSettingsIn,
+        user: User = Depends(get_current_user),
+    ) -> dict:
+        """Guarda el proveedor, el modelo, el endpoint y la clave del LLM."""
+        values = body.model_dump()
+        provider = str(values.pop("provider") or "").strip().lower()
+        if not provider:
+            # Sin proveedor se borra lo guardado: vuelve la configuración del entorno.
+            llm_config.clear(store.root)
+            return _llm_payload()
+        try:
+            llm_config.save(store.root, provider=provider, **values)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        return _llm_payload()
+
+    @app.delete("/api/settings/llm")
+    def reset_llm_settings(user: User = Depends(get_current_user)) -> dict:
+        """Borra los ajustes guardados (vuelve a los del entorno)."""
+        llm_config.clear(store.root)
+        return _llm_payload()
 
     # ── publicación real en YouTube ──────────────────
 
