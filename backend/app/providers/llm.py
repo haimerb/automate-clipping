@@ -29,6 +29,8 @@ from typing import Protocol
 
 import httpx
 
+from .. import llm_config
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_PROVIDER_ORDER = ("nvidia", "groq", "ollama", "openai")
@@ -455,26 +457,76 @@ _BUILDERS = {
 }
 
 
+def _provider_from_settings(settings: llm_config.LLMSettings) -> LLMProvider | None:
+    """Provider a partir de lo que el usuario guardó desde la app.
+
+    Si guardó un proveedor concreto en la UI, ese manda: no se encadena con los
+    demás ni se mezclan sus claves.
+    """
+    provider = settings.provider
+    if not provider:
+        return None
+    if provider == "ollama":
+        base_url = settings.ollama_url or settings.base_url
+        if not base_url:
+            return None
+        return OllamaProvider(model=settings.model or None, base_url=base_url)
+    if not settings.model or not settings.base_url:
+        return None
+    fallback: tuple[str, ...] = ()
+    if provider == "groq":
+        fallback = tuple(
+            m.strip()
+            for m in os.environ.get(
+                "EDGETAPE_GROQ_FALLBACK_MODELS", "qwen/qwen3.8-27b,openai/gpt-oss-120b"
+            ).split(",")
+            if m.strip()
+        )
+    elif provider == "nvidia":
+        fallback = tuple(
+            m.strip()
+            for m in os.environ.get("EDGETAPE_NIM_FALLBACK_MODELS", "").split(",")
+            if m.strip()
+        )
+    return OpenAICompatibleProvider(
+        name=provider,
+        model=settings.model,
+        base_url=settings.base_url,
+        api_key=settings.api_key or None,
+        fallback_models=fallback,
+    )
+
+
 def build_registry(storage_root: Path | str | None = None) -> ProviderRegistry:
     """Registry con los providers configurados, en el orden de preferencia.
 
-    El orden se controla con `EDGETAPE_LLM_PROVIDERS` (lista separada por
-    comas). El consumo por proveedor se guarda en `<storage>/llm_usage.json`.
+    Si el usuario configuró un proveedor desde la app (`<storage>/llm.json`),
+    ese es el único que se usa. Sin archivo, el orden se controla con
+    `EDGETAPE_LLM_PROVIDERS` (lista separada por comas). El consumo por
+    proveedor se guarda en `<storage>/llm_usage.json`.
     """
-    order = tuple(
-        p.strip().lower()
-        for p in os.environ.get("EDGETAPE_LLM_PROVIDERS", ",".join(DEFAULT_PROVIDER_ORDER)).split(",")
-        if p.strip()
-    )
     providers: list[LLMProvider] = []
-    for name in order:
-        builder = _BUILDERS.get(name)
-        if builder is None:
-            logger.warning("provider de LLM desconocido: %s", name)
-            continue
-        provider = builder()
+    saved = llm_config.load_file(storage_root)
+    if saved.configured:
+        provider = _provider_from_settings(saved)
         if provider is not None:
             providers.append(provider)
+    else:
+        order = tuple(
+            p.strip().lower()
+            for p in os.environ.get(
+                "EDGETAPE_LLM_PROVIDERS", ",".join(DEFAULT_PROVIDER_ORDER)
+            ).split(",")
+            if p.strip()
+        )
+        for name in order:
+            builder = _BUILDERS.get(name)
+            if builder is None:
+                logger.warning("provider de LLM desconocido: %s", name)
+                continue
+            provider = builder()
+            if provider is not None:
+                providers.append(provider)
 
     quota = ProviderQuota(
         path=Path(storage_root) / "llm_usage.json" if storage_root else None,
