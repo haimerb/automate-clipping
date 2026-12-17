@@ -435,6 +435,48 @@ export function getOAuthRedirects(): Promise<Record<string, string>> {
   return request<Record<string, string>>("/api/oauth/redirects");
 }
 
+/** Estado del LLM: proveedor, modelo y endpoint. La clave nunca viene. */
+export interface LlmSettings {
+  provider: string;
+  base_url: string;
+  model: string;
+  ollama_url: string;
+  /** ¿Hay con qué generar guion, metadata y selección de clips? */
+  configured: boolean;
+  /** Hay una clave guardada (no se devuelve su valor). */
+  has_api_key: boolean;
+  providers: string[];
+  defaults: Record<string, string>;
+  default_base_urls: Record<string, string>;
+  /** "app": guardado desde la UI; "env": viene de las variables de entorno. */
+  source: "app" | "env";
+}
+
+export interface LlmSettingsInput {
+  provider?: string | null;
+  base_url?: string | null;
+  model?: string | null;
+  /** `undefined` conserva la clave guardada; `""` la borra. */
+  api_key?: string | null;
+  ollama_url?: string | null;
+}
+
+export function getLlmSettings(): Promise<LlmSettings> {
+  return request<LlmSettings>("/api/settings/llm");
+}
+
+export function putLlmSettings(input: LlmSettingsInput): Promise<LlmSettings> {
+  return request<LlmSettings>("/api/settings/llm", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteLlmSettings(): Promise<LlmSettings> {
+  return request<LlmSettings>("/api/settings/llm", { method: "DELETE" });
+}
+
 export function getBranding(): Promise<BrandingInfo> {
   return request<BrandingInfo>("/api/channel/branding");
 }
